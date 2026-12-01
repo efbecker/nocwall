@@ -1268,7 +1268,7 @@ function wireDrop(card, n) {
 }
 function libToPanel(it, n) {
   const cur = panelOf(n) || { zoom: 0.67 };
-  if (cur.url === it.url) { toast(`O painel ${n} já mostra "${it.nome}".`); return; }
+  if (dashKey(cur.url) === dashKey(it.url)) { toast(`O painel ${n} já mostra "${it.nome}".`); return; }
   applyLote([{ n, nome: it.nome, url: it.url, zoom: Number(cur.zoom) || 0.67 }], "biblioteca", `Painel ${n}: "${it.nome}".`);
 }
 function swapPanels(a, b) {
@@ -1278,16 +1278,32 @@ function swapPanels(a, b) {
 }
 
 // ---------------------------------------------------------------- biblioteca
+// Chave para reconhecer o mesmo dashboard mesmo quando o link difere em detalhes: no painel o link costuma
+// ganhar kiosk, orgId, from/to, refresh, theme ou barra final. Compara host + caminho; no Grafana usa so
+// /d/<uid> (ignora o slug) e mantem apenas as variaveis var-* (que mudam o que o dashboard mostra).
+const VOLATEIS = new Set(["kiosk", "orgid", "from", "to", "refresh", "theme", "tv", "autofitpanels", "_dash.hidetimepicker", "timezone"]);
+function dashKey(url) {
+  const raw = String(url || "").trim();
+  let u;
+  try { u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : "http://" + raw); } catch { return raw.toLowerCase(); }
+  let path = u.pathname.replace(/\/+$/, "");
+  const g = path.match(/\/d(?:-solo)?\/([^/]+)/);
+  if (g) path = "/d/" + g[1];
+  else path = path.toLowerCase();
+  const qs = [...u.searchParams].filter(([k]) => !VOLATEIS.has(k.toLowerCase()) && (!g || k.startsWith("var-")))
+    .map(([k, v]) => k + "=" + v).sort().join("&");
+  return u.hostname.toLowerCase() + path + (qs ? "?" + qs : "");
+}
 function renderLib() {
   const box = $("libList"); if (!box || !cfg) return;
   const q = ($("libSearch").value || "").toLowerCase();
-  const inUse = new Set((cfg.paineis || []).map(p => p.url));
+  const inUse = new Set((cfg.paineis || []).map(p => dashKey(p.url)));
   box.innerHTML = "";
   const items = (cfg.biblioteca || []).filter(b => !q || b.nome.toLowerCase().includes(q) || b.url.toLowerCase().includes(q))
     .sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
   if (!items.length) box.append(el("div", { class: "muted", style: "padding:10px", text: q ? "Nada encontrado." : "Biblioteca vazia. Use + Adicionar." }));
   for (const it of items) {
-    const li = el("div", { class: "li" + (inUse.has(it.url) ? " inuse" : ""), draggable: "true", title: it.url },
+    const li = el("div", { class: "li" + (inUse.has(dashKey(it.url)) ? " inuse" : ""), draggable: "true", title: it.url },
       el("span", { class: "grip", text: "⋮⋮" }),
       el("div", { class: "tx" }, el("b", { text: it.nome }), el("small", { text: shortUrl(it.url) })),
       el("div", { class: "ops" },
@@ -1377,7 +1393,7 @@ $("eSave").onclick = async () => {
   try {
     const r = await api("PUT", `/api/paineis/${n}`, body);
     closeModal("mEdit");
-    if (toLib && !(cfg.biblioteca || []).some(b => b.url === body.url)) {
+    if (toLib && !(cfg.biblioteca || []).some(b => dashKey(b.url) === dashKey(body.url))) {
       try { await api("POST", "/api/biblioteca", { nome: body.nome, url: body.url }); } catch (e) { toast(e.message, true); }
     }
     await loadState();
