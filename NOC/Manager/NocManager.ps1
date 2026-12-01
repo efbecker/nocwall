@@ -30,7 +30,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$Version     = '1.14.3'
+$Version     = '1.14.4'
 $ManagerDir  = Join-Path $Root 'Manager'
 $PauseFile   = Join-Path $Root 'pausado.json'     # existe = parede pausada (Start-Wall.ps1 respeita)
 $LayoutFile  = Join-Path $Root 'layout.json'      # gravado pelo Start-Wall.ps1 (telas e blocos reais)
@@ -461,16 +461,37 @@ function Add-GrafanaKiosk([string]$Url) {
   return $Url + $sep + 'kiosk' + $frag
 }
 
-function Get-CdpTarget([int]$N) {
+function Invoke-CdpHttp([int]$N, [string]$Path) {
   $resp = $null
   try {
-    $req = [Net.HttpWebRequest]::Create("http://127.0.0.1:$($BasePort + $N)/json")
+    $req = [Net.HttpWebRequest]::Create("http://127.0.0.1:$($BasePort + $N)$Path")
     $req.Proxy = $null; $req.Timeout = 2000; $req.ReadWriteTimeout = 2000
     $resp = $req.GetResponse()
-    $sr = New-Object IO.StreamReader($resp.GetResponseStream())
-    $list = $sr.ReadToEnd() | ConvertFrom-Json
-    return ($list | ForEach-Object { $_ } | Where-Object { $_.type -in 'page', 'app' } | Select-Object -First 1)
-  } catch { return $null } finally { if ($resp) { $resp.Close() } }
+    return (New-Object IO.StreamReader($resp.GetResponseStream())).ReadToEnd()
+  } finally { if ($resp) { $resp.Close() } }
+}
+
+# Todas as paginas abertas no Chrome do painel (normalmente uma so)
+function Get-CdpPages([int]$N) {
+  try {
+    $list = Invoke-CdpHttp $N '/json' | ConvertFrom-Json
+    return @($list | ForEach-Object { $_ } | Where-Object { $_.type -in 'page', 'app' -and [string]$_.url -notmatch '^(devtools|chrome-extension):' })
+  } catch { return @() }
+}
+
+function Get-CdpVisibility($Page) {
+  try { return [string](Invoke-CdpCall $Page.webSocketDebuggerUrl 'Runtime.evaluate' @{ expression = 'document.visibilityState'; returnByValue = $true } 2).result.value }
+  catch { return '' }
+}
+
+# A pagina que a parede MOSTRA. Com mais de uma pagina no mesmo Chrome (link que abriu outra janela ou
+# aba, sessao restaurada, Chrome aberto duas vezes no mesmo perfil) a primeira da lista podia ser uma
+# escondida: a miniatura, o status e as trocas de dashboard iam para ela e a tela mostrava outra coisa.
+function Get-CdpTarget([int]$N) {
+  $pages = @(Get-CdpPages $N)
+  if ($pages.Count -le 1) { return ($pages | Select-Object -First 1) }
+  foreach ($p in $pages) { if ((Get-CdpVisibility $p) -eq 'visible') { return $p } }
+  return $pages[0]
 }
 
 function Invoke-CdpCall([string]$WsUrl, [string]$Method, $Params, [int]$TimeoutSec = 10) {
@@ -842,6 +863,15 @@ location.protocol + "|" + ((window.grafanaBootData && (document.querySelector('[
               }
             }
             if ($n -eq $wd) {
+              # paginas a mais no mesmo Chrome, escondidas atras da que esta na parede: fecha (so gastam
+              # memoria e confundem o painel). So quando a da parede esta mesmo visivel.
+              $extras = @(Get-CdpPages $n | Where-Object { $_.id -ne $t.id })
+              if ($extras.Count -and (Get-CdpVisibility $t) -eq 'visible') {
+                foreach ($x in $extras) {
+                  if ((Get-CdpVisibility $x) -eq 'visible') { continue }
+                  try { Invoke-CdpHttp $n "/json/close/$($x.id)" | Out-Null; Add-Evento "painel ${n}: fechada pagina escondida ($([string]$x.url))" } catch {}
+                }
+              }
               # pagina de erro do Chrome (sem rede/DNS): a lista de abas mantem o endereco original, so a pagina sabe
               # e a tela "Dashboard/Page not found" do Grafana (o endereco parece certo, a pagina nao)
               $pr = Invoke-CdpCall $t.webSocketDebuggerUrl 'Runtime.evaluate' @{ expression = $PageCheckJs; returnByValue = $true } 5
