@@ -119,7 +119,7 @@
   .wallwarn b { color: #fff; white-space: nowrap; }
 
   /* ---------- area principal ---------- */
-  .main { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 16px; padding: 16px 18px 10px; }
+  .main { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 16px; padding: 16px 18px 10px; }
   .main.nolib { grid-template-columns: minmax(0, 1fr); }
   .main > * { min-width: 0; }
 
@@ -211,16 +211,19 @@
   .lib .hd { padding: 12px 12px 8px; border-bottom: 1px solid var(--line); }
   .lib .hd h2 { margin: 0 0 8px; font-size: 14px; display: flex; align-items: center; justify-content: space-between; }
   .lib .list { overflow: auto; padding: 6px; flex: 1; }
-  .li { display: flex; align-items: center; gap: 8px; padding: 7px 8px; border-radius: 6px; border: 1px solid transparent; cursor: grab; }
+  .li { position: relative; display: flex; align-items: center; gap: 8px; padding: 7px 8px; border-radius: 6px; border: 1px solid transparent; cursor: grab; }
   .li:hover { background: var(--panel2); border-color: var(--line); }
   .li .grip { color: var(--muted); font-size: 12px; letter-spacing: -2px; }
   .li .tx { flex: 1; min-width: 0; }
-  .li .tx b { display: block; font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .li .tx .nm { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .li .tx b { display: block; min-width: 0; font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .li .wall { flex-shrink: 0; font-size: 10.5px; line-height: 16px; padding: 0 6px; border-radius: 8px; white-space: nowrap;
+              color: var(--accent); border: 1px solid var(--accent); }
   .li .tx small { display: block; color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .li .ops { display: flex; gap: 2px; opacity: 0; }
-  .li:hover .ops, .li:focus-within .ops { opacity: 1; }
+  .li .ops { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); display: flex; gap: 2px; padding: 2px;
+             border-radius: 6px; background: var(--panel2); opacity: 0; pointer-events: none; }
+  .li:hover .ops, .li:focus-within .ops { opacity: 1; pointer-events: auto; }
   .li .ops button { padding: 2px 6px; font-size: 12px; }
-  .li.inuse .tx b::after { content: " · na parede"; color: var(--accent); font-weight: 400; font-size: 11px; }
   .lib .ft { padding: 8px 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
 
   footer { padding: 10px 18px 18px; color: var(--muted); font-size: 12px; display: flex; gap: 12px; flex-wrap: wrap; }
@@ -1297,15 +1300,26 @@ function dashKey(url) {
 function renderLib() {
   const box = $("libList"); if (!box || !cfg) return;
   const q = ($("libSearch").value || "").toLowerCase();
-  const inUse = new Set((cfg.paineis || []).map(p => dashKey(p.url)));
+  // painel visivel = nao desativado e nao absorvido por um mosaico (esses guardam o link antigo mas nao aparecem)
+  const inUse = new Map();
+  for (const p of cfg.paineis || []) {
+    const n = Number(p.n);
+    if (!p.url || isOff(n) || absorbedBy(n) !== null) continue;
+    const k = dashKey(p.url);
+    inUse.set(k, (inUse.get(k) || []).concat(n));
+  }
   box.innerHTML = "";
   const items = (cfg.biblioteca || []).filter(b => !q || b.nome.toLowerCase().includes(q) || b.url.toLowerCase().includes(q))
     .sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
   if (!items.length) box.append(el("div", { class: "muted", style: "padding:10px", text: q ? "Nada encontrado." : "Biblioteca vazia. Use + Adicionar." }));
   for (const it of items) {
-    const li = el("div", { class: "li" + (inUse.has(dashKey(it.url)) ? " inuse" : ""), draggable: "true", title: it.url },
+    const ns = (inUse.get(dashKey(it.url)) || []).sort((a, b) => a - b);
+    const nm = el("div", { class: "nm" }, el("b", { text: it.nome, title: it.nome }));
+    if (ns.length) nm.append(el("span", { class: "wall", text: "na parede · " + ns.join(", "),
+      title: `Aberto ${ns.length > 1 ? "nos painéis" : "no painel"} ${ns.join(", ")}` }));
+    const li = el("div", { class: "li" + (ns.length ? " inuse" : ""), draggable: "true", title: it.url },
       el("span", { class: "grip", text: "⋮⋮" }),
-      el("div", { class: "tx" }, el("b", { text: it.nome }), el("small", { text: shortUrl(it.url) })),
+      el("div", { class: "tx" }, nm, el("small", { text: shortUrl(it.url) })),
       el("div", { class: "ops" },
         el("button", { class: "small", text: "→", title: "Escolher o painel", onclick: () => pickPanel(`Mostrar "${it.nome}" em qual painel?`, (n) => libToPanel(it, n)) }),
         el("button", { class: "small", text: "✎", title: "Editar", onclick: () => openLibEdit(it) }),
