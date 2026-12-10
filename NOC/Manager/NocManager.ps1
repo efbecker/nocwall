@@ -30,7 +30,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$Version     = '1.15.1'
+$Version     = '1.15.2'
 $ManagerDir  = Join-Path $Root 'Manager'
 $PauseFile   = Join-Path $Root 'pausado.json'     # existe = parede pausada (Start-Wall.ps1 respeita)
 $LayoutFile  = Join-Path $Root 'layout.json'      # gravado pelo Start-Wall.ps1 (telas e blocos reais)
@@ -1626,13 +1626,13 @@ function Get-Session($Ctx) {
 }
 
 function Remove-UserSessions([string]$User) {
-  foreach ($k in @($Sessions.Keys)) { if ($Sessions[$k].usuario -eq $User -and $Sessions[$k].origem -ne 'ad') { $Sessions.Remove($k) } }
+  foreach ($k in @($Sessions.Keys)) { if ($Sessions[$k].usuario -eq $User -and ($Sessions[$k].origem -ne 'ad' -or $Sessions[$k].cadastrado)) { $Sessions.Remove($k) } }
 }
 
 function Test-Role($Sess, [string]$Min) { return ($RoleRank[$Sess.papel] -ge $RoleRank[$Min]) }
 
 function Get-PublicUser($u) {
-  return [pscustomobject]@{ usuario = $u.usuario; nome = $u.nome; papel = $u.papel; ativo = [bool]$u.ativo; criado = $u.criado }
+  return [pscustomobject]@{ usuario = $u.usuario; nome = $u.nome; papel = $u.papel; ativo = [bool]$u.ativo; criado = $u.criado; origem = $(if ($u.origem -eq 'ad') { 'ad' } else { 'local' }) }
 }
 
 # ---------------------------------------------------------------- login pelo Active Directory (LDAP)
@@ -1718,7 +1718,6 @@ function ConvertTo-AdConfig($b, $Old, [switch]$Teste) {
     $g[$r] = $v
   }
   $fora = ([string]$b.foraGrupos).Trim(); if ($fora -notin @('', 'visualizador', 'operador')) { return 'Opcao invalida para quem esta fora dos grupos.' }
-  if (-not $Teste -and -not ($g.Values | Where-Object { $_ }) -and -not $fora) { return 'Informe pelo menos um grupo do AD (ex.: GRP-NOC-Admin no admin) ou escolha como entra quem esta fora dos grupos.' }
   return [pscustomobject]@{ ativo = [bool]$b.ativo; servidores = ($srv -join ','); seguranca = $seg; porta = $porta; verificarCert = [bool]$b.verificarCert
     dominio = $dom; baseDN = $base; filtro = $filtro; contaServico = $svc; senhaServico = $senhaEnc; grupos = [pscustomobject]$g; foraGrupos = $fora }
 }
@@ -1888,6 +1887,10 @@ function Invoke-AdCheck($A, [string]$Login, [string]$Senha) {
         throw
       }
     }
+    if ($A.papelFixo) {
+      # usuario cadastrado no Scry com origem AD: o AD so confere a senha; o papel e o do cadastro
+      return @{ ok = $true; msg = "Senha conferida no AD. $nome ($sam) esta cadastrado no Scry como $($A.papelFixo)."; usuario = $sam; nome = $nome; papel = [string]$A.papelFixo; servidor = $srv; cadastrado = $true }
+    }
     $etapa = 'grupos'
     $userDn = ConvertTo-LdapFilterValue $ue.DistinguishedName
     $grupos = [ordered]@{}; $papel = $null
@@ -1947,14 +1950,14 @@ public static class ScryLdapTls {
 
 # Roda Invoke-AdCheck fora do laco do servidor, com limite de tempo. Nunca lanca excecao.
 # $A: configuracao (com senhaServico cifrada, como no ad.json)
-function Invoke-AdLogin($A, [string]$Login, [string]$Senha, [int]$LimiteSeg = 25) {
+function Invoke-AdLogin($A, [string]$Login, [string]$Senha, [string]$PapelFixo = '', [int]$LimiteSeg = 25) {
   $ps = $null
   try {
     Initialize-AdTypes
     $cfg = @{ servidores = [string]$A.servidores; seguranca = [string]$A.seguranca; porta = $A.porta; verificarCert = [bool]$A.verificarCert
       dominio = [string]$A.dominio; baseDN = [string]$A.baseDN; filtro = $(if ($A.filtro) { [string]$A.filtro } else { $AdDefaultFilter }); contaServico = [string]$A.contaServico
       senhaServico = $(if ($A.contaServico -and $A.senhaServico) { Unprotect-AdSecret ([string]$A.senhaServico) } else { '' }); foraGrupos = [string]$A.foraGrupos
-      grupos = @{ admin = [string]$A.grupos.admin; operador = [string]$A.grupos.operador; visualizador = [string]$A.grupos.visualizador } }
+      grupos = @{ admin = [string]$A.grupos.admin; operador = [string]$A.grupos.operador; visualizador = [string]$A.grupos.visualizador }; papelFixo = $PapelFixo }
     $ps = [PowerShell]::Create()
     [void]$ps.AddScript($script:AdScript + 'Invoke-AdCheck $args[0] $args[1] $args[2]').AddArgument($cfg).AddArgument($Login).AddArgument($Senha)
     $h = $ps.BeginInvoke()
@@ -1970,6 +1973,13 @@ function Invoke-AdLogin($A, [string]$Login, [string]$Senha, [int]$LimiteSeg = 25
   } catch {
     return @{ ok = $false; infra = $true; msg = "Erro no login pelo AD: $($_.Exception.GetBaseException().Message)" }
   } finally { if ($ps) { $ps.Dispose() } }
+}
+
+# Usuario cadastrado com origem AD que corresponde ao login digitado (joao, DOMINIO\joao ou joao@dominio)
+function Find-AdUser([string]$Login) {
+  $L = Split-AdLogin $Login
+  if (-not $L) { return $null }
+  return ((Get-Users).usuarios | Where-Object { $_.origem -eq 'ad' -and $_.usuario -eq $L.sam } | Select-Object -First 1)
 }
 
 function Remove-AdSessions { foreach ($k in @($Sessions.Keys)) { if ($Sessions[$k].origem -eq 'ad') { $Sessions.Remove($k) } } }
@@ -2633,7 +2643,19 @@ function Invoke-Route($Ctx) {
     $local = (Get-Users).usuarios | Where-Object { $_.usuario -eq $login } | Select-Object -First 1
     $ad = Get-AdConfig
     $u = $null
-    if ($local -or -not ($ad -and $ad.ativo) -or $login -notmatch '\S') {
+    $cad = if ($local -and $local.origem -eq 'ad') { $local } elseif (-not $local -and $login -match '[\\@]') { Find-AdUser $login } else { $null }
+    if ($cad) {
+      # cadastrado no Scry com origem AD: senha conferida no AD, papel do cadastro
+      if (-not $cad.ativo) { $r = @{ ok = $false } }
+      elseif (-not ($ad -and $ad.ativo)) { $r = @{ ok = $false; infra = $true; msg = 'O login pelo AD esta desligado (Conta > Login pelo AD).' } }
+      else { $r = Invoke-AdLogin $ad $login ([string]$b.senha) ([string]$cad.papel) }
+      if ($r.ok) { $u = @{ usuario = $cad.usuario; nome = $(if ($cad.nome -and $cad.nome -ne $cad.usuario) { $cad.nome } else { $r.nome }); papel = $cad.papel; origem = 'ad'; cadastrado = $true } }
+      elseif ($r.infra) {
+        Write-Audit $login $ip 'LOGIN_AD_ERRO' $r.msg
+        Send-Json $Ctx 503 @{ erro = "Nao consegui conferir a senha no AD agora. Tente de novo ou entre com um usuario local. ($($r.msg))" }
+        return
+      }
+    } elseif (($local -and $local.origem -ne 'ad') -or -not ($ad -and $ad.ativo) -or $login -notmatch '\S') {
       if ($local -and $local.ativo -and (Test-PasswordHash ([string]$b.senha) $local.hash)) {
         $u = @{ usuario = $local.usuario; nome = $local.nome; papel = $local.papel; origem = 'local' }
       }
@@ -2667,9 +2689,9 @@ function Invoke-Route($Ctx) {
     }
     $Fails.Remove($ip)
     $token = New-Token
-    $Sessions[$token] = @{ usuario = $u.usuario; nome = $u.nome; papel = $u.papel; origem = $u.origem; exp = (Get-Date).AddHours($SessionHours) }
+    $Sessions[$token] = @{ usuario = $u.usuario; nome = $u.nome; papel = $u.papel; origem = $u.origem; cadastrado = [bool]$u.cadastrado; exp = (Get-Date).AddHours($SessionHours) }
     $Ctx.Response.Headers.Add('Set-Cookie', "noc_sid=$token; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=$($SessionHours * 3600)")
-    Write-Audit $u.usuario $ip $(if ($u.origem -eq 'ad') { 'LOGIN_AD' } else { 'LOGIN' }) $(if ($u.origem -eq 'ad') { "papel=$($u.papel)" } else { '' })
+    Write-Audit $u.usuario $ip $(if ($u.origem -eq 'ad') { 'LOGIN_AD' } else { 'LOGIN' }) $(if ($u.origem -eq 'ad') { "papel=$($u.papel) $(if ($u.cadastrado) { 'cadastrado' } else { 'por grupo' })" } else { '' })
     Send-Json $Ctx 200 @{ usuario = $u.usuario; nome = $u.nome; papel = $u.papel; origem = $u.origem }
     return
   }
@@ -3318,7 +3340,8 @@ function Invoke-Route($Ctx) {
       if ($path -eq '/api/ad/testar' -and $method -eq 'POST') {
         $tu = ([string]$b.teste.usuario).Trim()
         if ($tu -and -not [string]$b.teste.senha) { Send-Json $Ctx 400 @{ erro = 'Informe a senha do usuario de teste (ou deixe o usuario em branco para testar so a conexao).' }; return }
-        $r = Invoke-AdLogin $a $tu ([string]$b.teste.senha)
+        $cadT = if ($tu) { Find-AdUser $tu } else { $null }
+        $r = Invoke-AdLogin $a $tu ([string]$b.teste.senha) $(if ($cadT -and $cadT.ativo) { [string]$cadT.papel } else { '' })
         if ($r.negado) { $r.msg = "A senha conferiu, mas a conta nao esta em nenhum grupo configurado (entraria negada)." }
         Write-Audit $who $ip 'AD_TESTE' "usuario=$tu ok=$([bool]$r.ok) servidor=$($r.servidor)"
         Send-Json $Ctx 200 @{ ok = [bool]$r.ok; msg = $r.msg; papel = $r.papel; nome = $r.nome; grupos = $r.grupos; servidor = $r.servidor }; return
@@ -3356,29 +3379,35 @@ function Invoke-Route($Ctx) {
     $b = Read-Body $Ctx
     if ([string]$b.usuario -notmatch '^[A-Za-z0-9._-]{3,32}$') { Send-Json $Ctx 400 @{ erro = 'Usuario invalido (3-32: letras, numeros, . _ -).' }; return }
     if (-not $RoleRank.ContainsKey([string]$b.papel)) { Send-Json $Ctx 400 @{ erro = 'Papel invalido.' }; return }
-    $err = Test-NewPassword ([string]$b.senha); if ($err) { Send-Json $Ctx 400 @{ erro = $err }; return }
+    $origem = if ([string]$b.origem -eq 'ad') { 'ad' } else { 'local' }
+    if ($origem -eq 'local') { $err = Test-NewPassword ([string]$b.senha); if ($err) { Send-Json $Ctx 400 @{ erro = $err }; return } }
     $users = Get-Users
     if ($users.usuarios | Where-Object { $_.usuario -eq $b.usuario }) { Send-Json $Ctx 400 @{ erro = 'Usuario ja existe.' }; return }
     $nome = [string]$b.nome; if (-not $nome) { $nome = [string]$b.usuario }
     $users.usuarios = @($users.usuarios) + [pscustomobject]@{
-      usuario = [string]$b.usuario; nome = $nome.Substring(0, [math]::Min(60, $nome.Length)); papel = [string]$b.papel
-      ativo = $true; hash = (New-PasswordHash ([string]$b.senha)); criado = (Get-Date -Format s) }
+      usuario = [string]$b.usuario; nome = $nome.Substring(0, [math]::Min(60, $nome.Length)); papel = [string]$b.papel; origem = $origem
+      ativo = $true; hash = $(if ($origem -eq 'local') { New-PasswordHash ([string]$b.senha) } else { $null }); criado = (Get-Date -Format s) }
     Save-Users $users
-    Write-Audit $who $ip 'USUARIO_CRIADO' "usuario=$($b.usuario) papel=$($b.papel)"
-    Send-Json $Ctx 200 @{ ok = $true; msg = "Usuario '$($b.usuario)' criado." }; return
+    Write-Audit $who $ip 'USUARIO_CRIADO' "usuario=$($b.usuario) papel=$($b.papel) origem=$origem"
+    $aviso = if ($origem -eq 'ad' -and -not ((Get-AdConfig) -and (Get-AdConfig).ativo)) { ' Ative o login pelo AD em Conta > Login pelo AD para ele conseguir entrar.' } else { '' }
+    Send-Json $Ctx 200 @{ ok = $true; msg = "Usuario '$($b.usuario)' criado$(if ($origem -eq 'ad') { ' (senha do dominio)' }).$aviso" }; return
   }
   if ($path -match '^/api/usuarios/([A-Za-z0-9._-]{3,32})$') {
     $alvo = $Matches[1]
     $users = Get-Users
     $u = $users.usuarios | Where-Object { $_.usuario -eq $alvo } | Select-Object -First 1
     if (-not $u) { Send-Json $Ctx 404 @{ erro = 'Usuario inexistente.' }; return }
-    $outrosAdmins = @($users.usuarios | Where-Object { $_.usuario -ne $alvo -and $_.papel -eq 'admin' -and $_.ativo }).Count
+    # pelo menos um admin LOCAL ativo: se o AD cair, alguem ainda entra
+    $outrosAdmins = @($users.usuarios | Where-Object { $_.usuario -ne $alvo -and $_.papel -eq 'admin' -and $_.ativo -and $_.origem -ne 'ad' }).Count
 
     if ($method -eq 'PUT') {
       $b = Read-Body $Ctx
       if ($b.papel -and -not $RoleRank.ContainsKey([string]$b.papel)) { Send-Json $Ctx 400 @{ erro = 'Papel invalido.' }; return }
-      $vaiPerderAdmin = ($u.papel -eq 'admin') -and (($b.papel -and $b.papel -ne 'admin') -or ($null -ne $b.ativo -and -not $b.ativo))
-      if ($vaiPerderAdmin -and $outrosAdmins -eq 0) { Send-Json $Ctx 400 @{ erro = 'Precisa existir pelo menos um admin ativo.' }; return }
+      $novaOrigem = if ($b.origem -in @('ad', 'local')) { [string]$b.origem } elseif ($u.origem -eq 'ad') { 'ad' } else { 'local' }
+      $vaiPerderAdmin = ($u.papel -eq 'admin') -and ($u.origem -ne 'ad') -and (($b.papel -and $b.papel -ne 'admin') -or ($null -ne $b.ativo -and -not $b.ativo) -or $novaOrigem -eq 'ad')
+      if ($vaiPerderAdmin -and $outrosAdmins -eq 0) { Send-Json $Ctx 400 @{ erro = 'Precisa existir pelo menos um admin local ativo (para entrar mesmo com o AD fora do ar).' }; return }
+      if ($novaOrigem -eq 'ad' -and $b.senha) { Send-Json $Ctx 400 @{ erro = 'Usuario do AD nao tem senha no Scry: a senha e a do dominio.' }; return }
+      if ($novaOrigem -eq 'local' -and $u.origem -eq 'ad' -and -not $b.senha) { Send-Json $Ctx 400 @{ erro = 'Para passar a usar senha local, informe a nova senha.' }; return }
       if ($b.nome)  { $u.nome = ([string]$b.nome).Substring(0, [math]::Min(60, ([string]$b.nome).Length)) }
       if ($b.papel) { $u.papel = [string]$b.papel }
       if ($null -ne $b.ativo) { $u.ativo = [bool]$b.ativo }
@@ -3386,14 +3415,16 @@ function Invoke-Route($Ctx) {
         $err = Test-NewPassword ([string]$b.senha); if ($err) { Send-Json $Ctx 400 @{ erro = $err }; return }
         $u.hash = New-PasswordHash ([string]$b.senha)
       }
+      if ($novaOrigem -eq 'ad') { $u.hash = $null }
+      $u | Add-Member -NotePropertyName origem -NotePropertyValue $novaOrigem -Force
       Save-Users $users
       Remove-UserSessions $alvo          # forca novo login com as permissoes novas
-      Write-Audit $who $ip 'USUARIO_ALTERADO' "usuario=$alvo papel=$($u.papel) ativo=$($u.ativo) senhaTrocada=$([bool]$b.senha)"
+      Write-Audit $who $ip 'USUARIO_ALTERADO' "usuario=$alvo papel=$($u.papel) ativo=$($u.ativo) origem=$novaOrigem senhaTrocada=$([bool]$b.senha)"
       Send-Json $Ctx 200 @{ ok = $true; msg = "Usuario '$alvo' atualizado." }; return
     }
     if ($method -eq 'DELETE') {
       if ($alvo -eq $who) { Send-Json $Ctx 400 @{ erro = 'Voce nao pode excluir o proprio usuario.' }; return }
-      if ($u.papel -eq 'admin' -and $outrosAdmins -eq 0) { Send-Json $Ctx 400 @{ erro = 'Precisa existir pelo menos um admin ativo.' }; return }
+      if ($u.papel -eq 'admin' -and $u.origem -ne 'ad' -and $outrosAdmins -eq 0) { Send-Json $Ctx 400 @{ erro = 'Precisa existir pelo menos um admin local ativo (para entrar mesmo com o AD fora do ar).' }; return }
       $users.usuarios = @($users.usuarios | Where-Object { $_.usuario -ne $alvo })
       Save-Users $users
       Remove-UserSessions $alvo

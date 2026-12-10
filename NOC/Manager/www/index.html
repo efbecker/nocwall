@@ -314,6 +314,10 @@
   #mAd details.adv summary { cursor: pointer; color: var(--muted); font-size: 13px; }
   #mAd .adtest { margin-top: 18px; border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
   @media (max-width: 760px) { .adgrid, #mAd .adgrid:has(textarea) { grid-template-columns: 1fr; } .adgrid .c2 { grid-column: auto; } }
+  .nugrid { display: grid; grid-template-columns: 1.4fr 1.1fr 1.2fr .9fr 1.1fr auto; gap: 8px; align-items: end; }
+  @media (max-width: 760px) { .nugrid { grid-template-columns: 1fr; } }
+  .tag-ad { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 9px; border: 1px solid #5b7cfa; color: #a9b9ff; }
+  .tag-local { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 9px; border: 1px solid var(--line); color: var(--muted); }
   .chk { display: flex; gap: 8px; align-items: center; margin-top: 12px; color: var(--text); font-size: 13px; }
   .chk input { width: auto; }
   .pickgrid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin-top: 10px; }
@@ -813,20 +817,23 @@
 <div class="modal hidden" id="mUsers">
   <div class="box wide">
     <h2>Usuários</h2>
-    <div class="muted">Papéis: <b>admin</b> (tudo, inclusive mosaico, usuários e auditoria) · <b>operador</b> (altera painéis, cenários e biblioteca) · <b>visualizador</b> (só vê). Quem entra pela conta do domínio não aparece aqui: o papel vem do grupo do AD (Conta › Login pelo AD).</div>
+    <div class="muted">Papéis: <b>admin</b> (tudo, inclusive mosaico, usuários e auditoria) · <b>operador</b> (altera painéis, cenários e biblioteca) · <b>visualizador</b> (só vê). <b>Origem da senha</b>: <b>Local</b> (senha do Scry) ou <b>AD</b> (senha do domínio, conferida no AD; o papel é o escolhido aqui). Quem não está cadastrado aqui pode entrar pelos grupos do AD, conforme Conta › Login pelo AD.</div>
     <table>
-      <thead><tr><th>Usuário</th><th>Nome</th><th>Papel</th><th>Ativo</th><th>Nova senha</th><th></th></tr></thead>
+      <thead><tr><th>Usuário</th><th>Origem</th><th>Nome</th><th>Papel</th><th>Ativo</th><th>Nova senha</th><th></th></tr></thead>
       <tbody id="uBody"></tbody>
     </table>
     <h2 style="margin-top:20px">Novo usuário</h2>
-    <div class="row4">
-      <div><label>Usuário</label><input id="nuU" maxlength="32"></div>
-      <div><label>Nome</label><input id="nuN" maxlength="60"></div>
-      <div><label>Papel</label>
+    <div class="nugrid">
+      <div><label for="nuO">Origem da senha</label>
+        <select id="nuO"><option value="local">Local (senha do Scry)</option><option value="ad">Active Directory (senha do domínio)</option></select></div>
+      <div><label for="nuU" id="nuULbl">Usuário</label><input id="nuU" maxlength="32" autocomplete="off" spellcheck="false"></div>
+      <div><label for="nuN">Nome</label><input id="nuN" maxlength="60"></div>
+      <div><label for="nuP">Papel</label>
         <select id="nuP"><option value="operador">operador</option><option value="visualizador">visualizador</option><option value="admin">admin</option></select></div>
-      <div><label>Senha (mín. 10)</label><input id="nuS" type="password" autocomplete="new-password"></div>
+      <div id="nuSWrap"><label for="nuS">Senha (mín. 10)</label><input id="nuS" type="password" autocomplete="new-password"></div>
       <div><button class="primary" id="nuAdd">Criar</button></div>
     </div>
+    <div class="hint" id="nuHint" style="word-break:normal"></div>
     <div class="foot"><button data-close>Fechar</button></div>
   </div>
 </div>
@@ -878,14 +885,14 @@
       <div class="hint">Nome do domínio, não do servidor. Em branco, o Scry tira da Base DN (DC=armazemdc,DC=com,DC=br → armazemdc.com.br). Só é usado sem conta de serviço.</div>
     </details>
 
-    <h2 style="margin-top:18px;font-size:15px">Grupos do AD → papel no Scry</h2>
-    <div class="hint" style="word-break:normal">Um grupo por linha, pelo nome (ex.: <code>GRP-NOC-Operadores</code>) ou pelo DN completo. Vale grupo dentro de grupo. Se a pessoa estiver em mais de um, vale o papel mais alto, conferido a cada login.</div>
+    <h2 style="margin-top:18px;font-size:15px">Grupos do AD → papel no Scry (opcional)</h2>
+    <div class="hint" style="word-break:normal">Quem está cadastrado em Conta › Usuários com origem AD entra com o papel do cadastro, sem precisar de grupo. Os grupos servem para liberar equipes inteiras sem cadastrar cada um. Um grupo por linha, pelo nome (ex.: <code>GRP-NOC-Operadores</code>) ou pelo DN completo. Vale grupo dentro de grupo. Se a pessoa estiver em mais de um, vale o papel mais alto, conferido a cada login.</div>
     <div class="adgrid">
       <div><label for="adGA">admin (tudo)</label><textarea id="adGA" rows="3" spellcheck="false"></textarea></div>
       <div><label for="adGO">operador (muda a parede)</label><textarea id="adGO" rows="3" spellcheck="false"></textarea></div>
       <div><label for="adGV">visualizador (só vê)</label><textarea id="adGV" rows="3" spellcheck="false"></textarea></div>
     </div>
-    <label for="adFora">Usuário do AD fora desses grupos</label>
+    <label for="adFora">Usuário do AD que não está cadastrado nem nesses grupos</label>
     <select id="adFora" style="max-width:360px">
       <option value="">Não entra</option>
       <option value="visualizador">Entra como visualizador</option>
@@ -2422,7 +2429,7 @@ $("pSave").onclick = async () => {
 };
 
 // ---------------------------------------------------------------- usuários
-$("btnUsers").onclick = async () => { await loadUsers(); openModal("mUsers"); };
+$("btnUsers").onclick = async () => { nuOrigemUi(); await loadUsers(); openModal("mUsers"); };
 async function loadUsers() {
   let list = [];
   try { list = await api("GET", "/api/usuarios"); } catch (e) { toast(e.message, true); return; }
@@ -2431,10 +2438,11 @@ async function loadUsers() {
     const nome = el("input", { value: u.nome || "", maxlength: "60" });
     const papel = el("select", {}, ...["admin", "operador", "visualizador"].map(r => { const o = el("option", { value: r, text: r }); if (r === u.papel) o.selected = true; return o; }));
     const ativo = el("input", { type: "checkbox", style: "width:auto" }); ativo.checked = !!u.ativo;
-    const senha = el("input", { type: "password", placeholder: "(manter)", autocomplete: "new-password" });
+    const isAd = u.origem === "ad";
+    const senha = isAd ? el("span", { class: "muted", text: "senha do domínio" }) : el("input", { type: "password", placeholder: "(manter)", autocomplete: "new-password" });
     const salvar = el("button", { class: "small primary", text: "Salvar", onclick: async () => {
       const body = { nome: nome.value.trim(), papel: papel.value, ativo: ativo.checked };
-      if (senha.value) body.senha = senha.value;
+      if (!isAd && senha.value) body.senha = senha.value;
       try { const r = await api("PUT", `/api/usuarios/${encodeURIComponent(u.usuario)}`, body); toast(r.msg); await loadUsers(); }
       catch (e) { toast(e.message, true); }
     }});
@@ -2444,11 +2452,21 @@ async function loadUsers() {
       catch (e) { toast(e.message, true); }
     }});
     if (u.usuario === me.usuario) excluir.disabled = true;
-    tb.append(el("tr", {}, el("td", { text: u.usuario }), el("td", {}, nome), el("td", {}, papel), el("td", {}, ativo), el("td", {}, senha), el("td", { class: "act" }, salvar, " ", excluir)));
+    tb.append(el("tr", {}, el("td", { text: u.usuario }), el("td", {}, el("span", { class: isAd ? "tag-ad" : "tag-local", text: isAd ? "AD" : "Local" })), el("td", {}, nome), el("td", {}, papel), el("td", {}, ativo), el("td", {}, senha), el("td", { class: "act" }, salvar, " ", excluir)));
   }
 }
+function nuOrigemUi() {
+  const ad = $("nuO").value === "ad";
+  $("nuSWrap").classList.toggle("hidden", ad);
+  $("nuULbl").textContent = ad ? "Usuário do domínio" : "Usuário";
+  $("nuU").placeholder = ad ? "eduardo.becker" : "";
+  $("nuHint").textContent = ad
+    ? "Sem senha no Scry: a pessoa entra com a senha do domínio (eduardo.becker, ARMAZEMDC\\eduardo.becker ou o e-mail do AD) e recebe o papel escolhido aqui, independente de grupo. Use o nome de logon do Windows (sAMAccountName). Precisa do login pelo AD ligado em Conta › Login pelo AD."
+    : "";
+}
+$("nuO").onchange = nuOrigemUi;
 $("nuAdd").onclick = async () => {
-  const body = { usuario: $("nuU").value.trim(), nome: $("nuN").value.trim(), papel: $("nuP").value, senha: $("nuS").value };
+  const body = { origem: $("nuO").value, usuario: $("nuU").value.trim().replace(/^[^\\]+\\/, "").replace(/@.*$/, ""), nome: $("nuN").value.trim(), papel: $("nuP").value, senha: $("nuS").value };
   try { const r = await api("POST", "/api/usuarios", body); toast(r.msg); ["nuU", "nuN", "nuS"].forEach(i => $(i).value = ""); await loadUsers(); }
   catch (e) { toast(e.message, true); }
 };
