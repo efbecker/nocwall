@@ -30,7 +30,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$Version     = '1.14.4'
+$Version     = '1.15.0'
 $ManagerDir  = Join-Path $Root 'Manager'
 $PauseFile   = Join-Path $Root 'pausado.json'     # existe = parede pausada (Start-Wall.ps1 respeita)
 $LayoutFile  = Join-Path $Root 'layout.json'      # gravado pelo Start-Wall.ps1 (telas e blocos reais)
@@ -2542,8 +2542,42 @@ function Invoke-Route($Ctx) {
         $cen | Add-Member -NotePropertyName mosaico -NotePropertyValue @(Copy-Deep @(Get-Mosaic $cfg)) -Force
         $cfg.cenarioAtivo = $id
       }
+      # editor de cenarios: grava paineis e/ou mosaico do cenario SEM mexer na parede
+      $det = ''
+      if (-not $b.salvarAtual -and $b.PSObject.Properties['paineis']) {
+        $lista = @(); $vistos = @{}
+        foreach ($x in @($b.paineis)) {
+          if (-not $x) { continue }
+          $pn = -1
+          if (-not [int]::TryParse([string]$x.n, [ref]$pn) -or $pn -lt 0 -or $pn -ge $PanelCount) { Send-Json $Ctx 400 @{ erro = "Painel '$($x.n)' invalido." }; return }
+          if ($vistos.ContainsKey($pn)) { Send-Json $Ctx 400 @{ erro = "Painel $pn repetido." }; return }
+          $err = Test-PanelInput $x; if ($err) { Send-Json $Ctx 400 @{ erro = "Painel ${pn}: $err" }; return }
+          $vistos[$pn] = 1
+          $lista += [pscustomobject]@{ n = $pn; nome = [string]$x.nome; url = [string]$x.url
+                      zoom = [double]::Parse([string]$x.zoom, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture) }
+        }
+        $cen.paineis = @($lista | Sort-Object { [int]$_.n })
+        $det += " paineis=$($lista.Count)"
+      }
+      if (-not $b.salvarAtual -and $b.PSObject.Properties['mosaico']) {
+        $moAntes = @(); if ($cen.PSObject.Properties['mosaico']) { $moAntes = @($cen.mosaico | Where-Object { $_ }) }
+        $moNovo = @($b.mosaico | Where-Object { $_ })
+        if ((Get-MosaicSigUi $moNovo) -ne (Get-MosaicSigUi $moAntes)) {
+          # mesclar/separar e coisa de admin, tambem dentro do cenario (copiar o mosaico que ja esta na parede pode)
+          if (-not (Test-Role $s 'admin') -and (Get-MosaicSigUi $moNovo) -ne (Get-MosaicSigUi (Get-Mosaic $cfg))) { Send-Json $Ctx 403 @{ erro = 'Somente administradores mudam o mosaico de um cenario.' }; return }
+          $tm = Test-Mosaic (Get-Tiles) $moNovo
+          if ($tm.erro) { Send-Json $Ctx 400 @{ erro = "Mosaico invalido: $($tm.erro)" }; return }
+          $desM = Get-Disabled $cfg
+          foreach ($a in @($tm.mosaico)) {
+            $dm = @($a.paineis | Where-Object { $desM.ContainsKey([int]$_) })
+            if ($dm.Count) { Send-Json $Ctx 400 @{ erro = "O painel $($dm -join ', ') esta desativado e nao pode entrar no mosaico." }; return }
+          }
+          $cen | Add-Member -NotePropertyName mosaico -NotePropertyValue @($tm.mosaico) -Force
+          $det += " mosaico=$(Get-MosaicSigUi @($tm.mosaico))"
+        }
+      }
       Save-Config $cfg
-      Write-Audit $who $ip 'CENARIO_ALTERADO' "id=$id nome=$($cen.nome) salvarAtual=$([bool]$b.salvarAtual)"
+      Write-Audit $who $ip 'CENARIO_ALTERADO' "id=$id nome=$($cen.nome) salvarAtual=$([bool]$b.salvarAtual)$det"
       Send-Json $Ctx 200 @{ ok = $true; msg = "Cenario '$($cen.nome)' salvo." }; return
     }
     if (-not $aplicar -and $method -eq 'DELETE') {

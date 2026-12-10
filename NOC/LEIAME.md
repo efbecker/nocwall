@@ -125,7 +125,8 @@ powershell -ExecutionPolicy Bypass -File Test-NocManager.ps1 -Url https://scry.a
   - clique no nome para aplicar (pede confirmação se mais de 3 painéis forem mudar);
   - trocar um painel **não muda o cenário sozinho**: o botão fica "NOME (modificado)" e aparecem **💾 Salvar cenário** (grava a parede de agora no cenário ativo) e **↺ Descartar** (volta como estava salvo);
   - com alterações não salvas, trocar de cenário ou clicar em **⏭ Próximo** pergunta antes: **Salvar e trocar**, **Trocar sem salvar** ou **Cancelar**. Clicar no próprio cenário modificado também pede confirmação antes de descartar;
-  - **Gerenciar** cria, sobrescreve, renomeia, duplica e exclui cenários. **Duplicar** copia um cenário sem mexer na parede: aplique a cópia, troque os dashboards e use **Salvar a parede atual em um cenário**.
+  - **✎ Gerenciar cenários** abre o editor de cenários: a lista de cenários à esquerda e, ao lado, a parede do cenário escolhido. **Editar ali não mexe na parede.** Clique num painel para trocar nome, link e zoom, ou arraste um dashboard da biblioteca para cima dele. *Não definir neste cenário* deixa o painel como estiver na parede ao aplicar. O admin também mescla e separa painéis só naquele cenário (**▦ Mosaico** dentro do editor).
+  - No editor: **Salvar** grava só o cenário; **Salvar e aplicar na parede** grava e já aplica. **Copiar da parede** traz para o editor o que está na parede agora. Também cria (**+ Novo cenário**, igual à parede), renomeia (campo do nome), duplica e exclui. Depois de salvar aparece **Desfazer**.
 - **Rodízio de cenários** (botão **⟲ Rodízio**; operador e admin alteram, todos veem):
   - marque os cenários que entram, a ordem e o tempo de cada um (vazio = tempo padrão; mínimo 30 s). Os cenários do rodízio aparecem com ⟲ e o próximo fica tracejado;
   - a barra mostra "Próximo: X em 2:30". **⏸ Pausar** deixa a parede no cenário atual até **▶ Continuar**; **⏭ Próximo** troca na hora;

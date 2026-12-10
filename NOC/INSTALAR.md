@@ -99,7 +99,7 @@ Opções do instalador, se precisar:
 O pacote vem com os dashboards da parede de Brusque como exemplo. Na interface:
 
 - use **Editar** em cada painel, ou arraste da **Biblioteca**, para colocar os dashboards deste local;
-- use **Gerenciar → Salvar a parede atual em um cenário** para gravar o arranjo final;
+- use **✎ Gerenciar cenários → Copiar da parede → Salvar** para gravar o arranjo final num cenário;
 - crie os usuários da equipe em **Conta → Usuários** (`operador` para quem troca painéis, `visualizador` para quem só olha).
 
 Prefira links do Grafana com `refresh=30s` ou mais e com `&kiosk`. A interface avisa quando não estiverem assim.
