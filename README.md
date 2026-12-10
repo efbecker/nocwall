@@ -84,6 +84,7 @@ Se o site pede login, um admin cadastra em **Conta → Logins de sites**: nome, 
 - **Grafana em tela cheia:** os links de dashboard (`/d/...`) abrem com `kiosk`, sem o menu lateral. Para outro modo, escreva o `kiosk` no próprio link. O balão do Google Tradutor fica desligado nas telas.
 - **Várias organizações no Grafana:** todos os painéis usam o mesmo usuário, e o Grafana guarda uma organização ativa por usuário. Por isso o Scry descobre a organização de cada dashboard e grava o `orgId` no link sozinho (painéis, cenários e biblioteca). Sem isso, um link sem `orgId` abria às vezes na organização errada e mostrava "Dashboard not found".
 - **Usuários** com papéis `admin`, `operador` e `visualizador`, e auditoria de tudo.
+- **Login pelo AD:** os analistas entram com a conta do domínio e o papel vem do grupo do AD (Conta → Login pelo AD). Detalhes: [NOC/LEIAME.md](NOC/LEIAME.md).
 
 ![Botões de um painel: editar, recarregar, reabrir e abrir o link](docs/img/cartoes.png)
 

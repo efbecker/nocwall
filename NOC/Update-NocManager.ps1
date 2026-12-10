@@ -38,7 +38,7 @@ $CodeFiles = @(
   'Start-Wall.ps1', 'Install-NocManager.ps1', 'Update-NocManager.ps1', 'Test-NocManager.ps1', 'Deploy-Scry.ps1',
   'LEIAME.md', 'INSTALAR.md', 'paineis.exemplo.json', 'Manager\NocManager.ps1', 'Manager\www\index.html', 'Manager\www\setup.html'
 )
-$DataFiles = @('paineis.json', 'Manager\users.json', 'Manager\audit.log')
+$DataFiles = @('paineis.json', 'Manager\users.json', 'Manager\ad.json', 'Manager\audit.log')
 
 function Get-ScriptVersion([string]$File) {
   if (-not (Test-Path $File)) { return '?' }

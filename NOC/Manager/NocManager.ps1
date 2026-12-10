@@ -1626,7 +1626,7 @@ function Get-Session($Ctx) {
 }
 
 function Remove-UserSessions([string]$User) {
-  foreach ($k in @($Sessions.Keys)) { if ($Sessions[$k].usuario -eq $User) { $Sessions.Remove($k) } }
+  foreach ($k in @($Sessions.Keys)) { if ($Sessions[$k].usuario -eq $User -and $Sessions[$k].origem -ne 'ad') { $Sessions.Remove($k) } }
 }
 
 function Test-Role($Sess, [string]$Min) { return ($RoleRank[$Sess.papel] -ge $RoleRank[$Min]) }
@@ -1634,6 +1634,161 @@ function Test-Role($Sess, [string]$Min) { return ($RoleRank[$Sess.papel] -ge $Ro
 function Get-PublicUser($u) {
   return [pscustomobject]@{ usuario = $u.usuario; nome = $u.nome; papel = $u.papel; ativo = [bool]$u.ativo; criado = $u.criado }
 }
+
+# ---------------------------------------------------------------- login pelo Active Directory (LDAP/LDAPS)
+# C:\NOC\Manager\ad.json = { ativo; servidores ("dc1.empresa.local,dc2..."); ldaps; porta; dominio; baseDN;
+#   grupos = { admin; operador; visualizador } (nome ou DN do grupo); qualquerUsuario; atualizado; por }
+# Nao guarda senha nenhuma: o Scry entra no AD com o usuario e a senha de quem esta logando (bind) e, na
+# mesma conexao, procura a conta e os grupos dela (inclusive grupos dentro de grupos). O papel e o do grupo
+# mais alto em que a pessoa esta. Sem LDAPS, o bind e Negotiate (Kerberos/NTLM) com assinatura e criptografia:
+# a senha nunca passa em texto. No LDAPS o certificado do controlador e validado pelo Windows.
+$AdFile = Join-Path $ManagerDir 'ad.json'
+$AdRoles = @('admin', 'operador', 'visualizador')
+$AdLoaded = $false
+
+function Get-AdConfig { try { return (Read-JsonFile $AdFile) } catch { return $null } }
+
+function Get-PublicAd($a) {
+  if (-not $a) { return @{ configurado = $false; ativo = $false; servidores = ''; ldaps = $false; porta = $null; dominio = ''; baseDN = ''
+    grupos = @{ admin = ''; operador = ''; visualizador = '' }; qualquerUsuario = $false } }
+  return @{ configurado = $true; ativo = [bool]$a.ativo; servidores = [string]$a.servidores; ldaps = [bool]$a.ldaps; porta = $a.porta
+    dominio = [string]$a.dominio; baseDN = [string]$a.baseDN; qualquerUsuario = [bool]$a.qualquerUsuario
+    grupos = @{ admin = [string]$a.grupos.admin; operador = [string]$a.grupos.operador; visualizador = [string]$a.grupos.visualizador }
+    atualizado = $a.atualizado; por = $a.por }
+}
+
+# Valida o que veio da tela e devolve a configuracao limpa (ou o texto do erro)
+function ConvertTo-AdConfig($b) {
+  $srv = @(([string]$b.servidores) -split '[,;\s]+' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+  if (-not $srv.Count) { return 'Informe o servidor do AD (ex.: dc1.empresa.local, ou o proprio dominio).' }
+  if ($srv.Count -gt 5) { return 'No maximo 5 servidores.' }
+  foreach ($x in $srv) { if ($x -notmatch '^[A-Za-z0-9]([A-Za-z0-9.-]{0,252})$') { return "Servidor invalido: $x (use o nome ou o IP, sem ldap:// e sem porta)." } }
+  $porta = $null
+  if ("$($b.porta)".Trim()) {
+    $p = 0; if (-not [int]::TryParse("$($b.porta)", [ref]$p) -or $p -lt 1 -or $p -gt 65535) { return 'Porta invalida.' }
+    $porta = $p
+  }
+  $dom = ([string]$b.dominio).Trim()
+  if ($dom -notmatch '^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$') { return 'Informe o dominio (ex.: empresa.local, ou o nome curto EMPRESA).' }
+  $base = ([string]$b.baseDN).Trim()
+  if ($base.Length -gt 500 -or ($base -and $base -notmatch '^[A-Za-z]+=')) { return 'Base de busca invalida (ex.: DC=empresa,DC=local). Em branco, usa a raiz do dominio.' }
+  $g = [ordered]@{}
+  foreach ($r in $AdRoles) {
+    $v = ([string]$b.grupos.$r).Trim()
+    if ($v.Length -gt 500) { return "Grupo de $r longo demais." }
+    $g[$r] = $v
+  }
+  if (-not ($g.Values | Where-Object { $_ }) -and -not $b.qualquerUsuario) { return 'Informe pelo menos um grupo do AD (de preferencia o de admin ou de operador).' }
+  return [pscustomobject]@{ ativo = [bool]$b.ativo; servidores = ($srv -join ','); ldaps = [bool]$b.ldaps; porta = $porta; dominio = $dom; baseDN = $base
+    grupos = [pscustomobject]$g; qualquerUsuario = [bool]$b.qualquerUsuario }
+}
+
+function ConvertTo-LdapFilterValue([string]$v) {
+  $sb = New-Object Text.StringBuilder
+  foreach ($ch in $v.ToCharArray()) {
+    switch ($ch) { '\' { [void]$sb.Append('\5c') } '*' { [void]$sb.Append('\2a') } '(' { [void]$sb.Append('\28') } ')' { [void]$sb.Append('\29') } ([char]0) { [void]$sb.Append('\00') } default { [void]$sb.Append($ch) } }
+  }
+  return $sb.ToString()
+}
+
+# "joao", "EMPRESA\joao" ou "joao@empresa.local" -> como entrar (credencial) e como procurar a conta
+function Split-AdLogin([string]$Login, $A) {
+  $Login = $Login.Trim()
+  if ($Login -match '^([^\\/@]{1,64})\\([^\\/@]{1,104})$') { return @{ usuario = $Matches[2]; dominio = $Matches[1]; filtro = "(sAMAccountName=$(ConvertTo-LdapFilterValue $Matches[2]))"; nome = $Matches[2] } }
+  if ($Login -match '^([^\\/@]{1,104})@([A-Za-z0-9.-]{1,253})$') { return @{ usuario = $Login; dominio = ''; filtro = "(userPrincipalName=$(ConvertTo-LdapFilterValue $Login))"; nome = $Matches[1] } }
+  if ($Login -match '^[^\\/@"\[\]:;|=+*?<>,]{1,104}$') { return @{ usuario = $Login; dominio = [string]$A.dominio; filtro = "(sAMAccountName=$(ConvertTo-LdapFilterValue $Login))"; nome = $Login } }
+  return $null
+}
+
+function Get-AdAttr($Entry, [string]$Name) {
+  foreach ($k in @($Entry.Attributes.AttributeNames)) {      # nome do atributo sem diferenciar maiusculas
+    if ([string]$k -ieq $Name) { $v = $Entry.Attributes[[string]$k]; if ($v -and $v.Count) { return [string]$v[0] } }
+  }
+  return $null
+}
+
+# Primeiro controlador que responde (3 s cada): um DC fora do ar nao trava o Scry no tempo do TCP
+function Find-AdServer($A, [int]$Port) {
+  $erros = @()
+  foreach ($h in @(([string]$A.servidores) -split ',')) {
+    $tcp = New-Object Net.Sockets.TcpClient
+    try {
+      $t = $tcp.ConnectAsync($h, $Port)
+      if ($t.Wait(3000) -and $tcp.Connected) { return $h }
+      $erros += "${h}:$Port sem resposta"
+    } catch { $erros += "${h}:${Port}: $($_.Exception.GetBaseException().Message)" }
+    finally { $tcp.Dispose() }
+  }
+  throw "Nenhum servidor do AD respondeu ($($erros -join '; '))."
+}
+
+# Entra no AD como a pessoa e diz qual papel ela tem no Scry.
+# Devolve @{ ok; msg; usuario; nome; papel; grupos (papel -> sim/nao/erro); servidor }. ok=$false + infra=$true: AD fora do ar.
+function Invoke-AdLogin($A, [string]$Login, [string]$Senha) {
+  if (-not $script:AdLoaded) { Add-Type -AssemblyName System.DirectoryServices.Protocols; $script:AdLoaded = $true }
+  $L = Split-AdLogin $Login $A
+  if (-not $L) { return @{ ok = $false; msg = 'Usuario invalido.' } }
+  if (-not $Senha) { return @{ ok = $false; msg = 'Informe a senha.' } }      # senha vazia = bind anonimo no LDAP: nunca aceitar
+  $port = if ($A.porta) { [int]$A.porta } elseif ($A.ldaps) { 636 } else { 389 }
+  try { $srv = Find-AdServer $A $port } catch { return @{ ok = $false; infra = $true; msg = $_.Exception.Message } }
+  $conn = $null
+  try {
+    $id = New-Object DirectoryServices.Protocols.LdapDirectoryIdentifier($srv, $port, $true, $false)
+    $cred = New-Object Net.NetworkCredential($L.usuario, $Senha, $L.dominio)
+    $conn = New-Object DirectoryServices.Protocols.LdapConnection($id, $cred, [DirectoryServices.Protocols.AuthType]::Negotiate)
+    $conn.Timeout = [TimeSpan]::FromSeconds(10)
+    $conn.SessionOptions.ProtocolVersion = 3
+    $conn.SessionOptions.ReferralChasing = [DirectoryServices.Protocols.ReferralChasingOptions]::None
+    if ($A.ldaps) { $conn.SessionOptions.SecureSocketLayer = $true }
+    else { $conn.SessionOptions.Signing = $true; $conn.SessionOptions.Sealing = $true }
+    try { $conn.Bind() }
+    catch [DirectoryServices.Protocols.LdapException] {
+      if ($_.Exception.ErrorCode -eq 49) { return @{ ok = $false; msg = 'Usuario ou senha invalidos.'; servidor = $srv } }
+      return @{ ok = $false; infra = $true; servidor = $srv; msg = "O AD ($srv) recusou a conexao: $($_.Exception.Message)$(if ($A.ldaps) { ' Confira se este PC confia no certificado do controlador (LDAPS).' })" }
+    }
+    $base = [string]$A.baseDN
+    if (-not $base) {
+      $rq = New-Object DirectoryServices.Protocols.SearchRequest('', '(objectClass=*)', [DirectoryServices.Protocols.SearchScope]::Base, @('defaultNamingContext'))
+      $base = Get-AdAttr ($conn.SendRequest($rq)).Entries[0] 'defaultNamingContext'
+      if (-not $base) { return @{ ok = $false; infra = $true; msg = 'Nao consegui descobrir a raiz do dominio. Preencha a base de busca.' } }
+    }
+    $uf = "(&(objectCategory=person)(objectClass=user)$($L.filtro))"
+    $rq = New-Object DirectoryServices.Protocols.SearchRequest($base, $uf, [DirectoryServices.Protocols.SearchScope]::Subtree, @('sAMAccountName', 'displayName', 'distinguishedName', 'userAccountControl'))
+    $rs = $conn.SendRequest($rq)
+    if ($rs.Entries.Count -ne 1) { return @{ ok = $false; msg = "Entrou no AD, mas nao achei a conta em $base. Confira a base de busca."; servidor = $srv } }
+    $ue = $rs.Entries[0]
+    $sam = Get-AdAttr $ue 'sAMAccountName'; if (-not $sam) { $sam = $L.nome }
+    $nome = Get-AdAttr $ue 'displayName'; if (-not $nome) { $nome = $sam }
+    $uac = 0; [void][int]::TryParse([string](Get-AdAttr $ue 'userAccountControl'), [ref]$uac)
+    if ($uac -band 2) { return @{ ok = $false; msg = 'Conta desativada no AD.'; servidor = $srv } }
+    $userDn = ConvertTo-LdapFilterValue $ue.DistinguishedName
+    $grupos = [ordered]@{}; $papel = $null
+    foreach ($r in $AdRoles) {
+      $g = ([string]$A.grupos.$r).Trim()
+      if (-not $g) { $grupos[$r] = '-'; continue }
+      $gdn = $g
+      if ($g -notmatch '^[A-Za-z]+=') {     # nome do grupo -> DN
+        $gv = ConvertTo-LdapFilterValue $g
+        $rq = New-Object DirectoryServices.Protocols.SearchRequest($base, "(&(objectClass=group)(|(sAMAccountName=$gv)(cn=$gv)))", [DirectoryServices.Protocols.SearchScope]::Subtree, @('distinguishedName'))
+        $gr = $conn.SendRequest($rq)
+        if ($gr.Entries.Count -lt 1) { $grupos[$r] = 'grupo nao encontrado'; continue }
+        $gdn = $gr.Entries[0].DistinguishedName
+      }
+      # 1.2.840.113556.1.4.1941 = LDAP_MATCHING_RULE_IN_CHAIN (vale grupo dentro de grupo)
+      $rq = New-Object DirectoryServices.Protocols.SearchRequest($base, "(&(distinguishedName=$userDn)(memberOf:1.2.840.113556.1.4.1941:=$(ConvertTo-LdapFilterValue $gdn)))", [DirectoryServices.Protocols.SearchScope]::Subtree, @('cn'))
+      $m = ($conn.SendRequest($rq)).Entries.Count -gt 0
+      $grupos[$r] = $(if ($m) { 'sim' } else { 'nao' })
+      if ($m -and -not $papel) { $papel = $r }
+    }
+    if (-not $papel -and $A.qualquerUsuario) { $papel = 'visualizador' }
+    if (-not $papel) { return @{ ok = $false; negado = $true; msg = 'Sua conta do AD nao esta em nenhum grupo liberado no Scry. Peca acesso a um administrador.'; usuario = $sam; nome = $nome; grupos = $grupos; servidor = $srv } }
+    return @{ ok = $true; msg = "Entrou como $nome ($sam), papel $papel."; usuario = $sam; nome = $nome; papel = $papel; grupos = $grupos; servidor = $srv }
+  } catch {
+    return @{ ok = $false; infra = $true; servidor = $srv; msg = "Erro ao consultar o AD: $($_.Exception.GetBaseException().Message)" }
+  } finally { if ($conn) { $conn.Dispose() } }
+}
+
+function Remove-AdSessions { foreach ($k in @($Sessions.Keys)) { if ($Sessions[$k].origem -eq 'ad') { $Sessions.Remove($k) } } }
 
 # ---------------------------------------------------------------- Grafana: login automatico dos paineis
 # C:\NOC\grafana.json = { url; usuario; senha (DPAPI LocalMachine + entropia, base64); atualizado; por }
@@ -2062,8 +2217,32 @@ function Invoke-Route($Ctx) {
     $f = $Fails[$ip]
     if ($f -and $f.until -gt (Get-Date)) { Send-Json $Ctx 429 @{ erro = 'Muitas tentativas. Aguarde alguns minutos.' }; return }
     $b = Read-Body $Ctx
-    $u = (Get-Users).usuarios | Where-Object { $_.usuario -eq $b.usuario -and $_.ativo } | Select-Object -First 1
-    if (-not $u -or -not (Test-PasswordHash ([string]$b.senha) $u.hash)) {
+    $login = ([string]$b.usuario).Trim()
+    # Usuario local (users.json) vale primeiro; DOMINIO\x, x@dominio ou quem nao e local vai para o AD (se ligado)
+    $local = (Get-Users).usuarios | Where-Object { $_.usuario -eq $login } | Select-Object -First 1
+    $ad = Get-AdConfig
+    $u = $null
+    if ($local -or -not ($ad -and $ad.ativo) -or $login -notmatch '\S') {
+      if ($local -and $local.ativo -and (Test-PasswordHash ([string]$b.senha) $local.hash)) {
+        $u = @{ usuario = $local.usuario; nome = $local.nome; papel = $local.papel; origem = 'local' }
+      }
+    } else {
+      $r = Invoke-AdLogin $ad $login ([string]$b.senha)
+      if ($r.ok) { $u = @{ usuario = $r.usuario; nome = $r.nome; papel = $r.papel; origem = 'ad' } }
+      elseif ($r.infra) {
+        # AD fora do ar ou mal configurado: nao conta como senha errada
+        Write-Audit $login $ip 'LOGIN_AD_ERRO' $r.msg
+        Write-Diag "LOGIN_AD_ERRO $login $($r.msg)"
+        Send-Json $Ctx 503 @{ erro = "Nao consegui falar com o AD agora. Tente de novo ou entre com um usuario local. ($($r.msg))" }
+        return
+      }
+      elseif ($r.negado) {
+        Write-Audit $login $ip 'LOGIN_AD_SEM_GRUPO' ("grupos=" + (($r.grupos.Keys | ForEach-Object { "${_}:$($r.grupos[$_])" }) -join ','))
+        Send-Json $Ctx 403 @{ erro = $r.msg }
+        return
+      }
+    }
+    if (-not $u) {
       # zera o contador se a ultima falha foi ha mais de 15 min
       if (-not $f -or $f.last -lt (Get-Date).AddMinutes(-15)) { $f = @{ count = 0; until = [datetime]::MinValue; last = Get-Date } }
       $f.count++
@@ -2077,10 +2256,10 @@ function Invoke-Route($Ctx) {
     }
     $Fails.Remove($ip)
     $token = New-Token
-    $Sessions[$token] = @{ usuario = $u.usuario; nome = $u.nome; papel = $u.papel; exp = (Get-Date).AddHours($SessionHours) }
+    $Sessions[$token] = @{ usuario = $u.usuario; nome = $u.nome; papel = $u.papel; origem = $u.origem; exp = (Get-Date).AddHours($SessionHours) }
     $Ctx.Response.Headers.Add('Set-Cookie', "noc_sid=$token; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=$($SessionHours * 3600)")
-    Write-Audit $u.usuario $ip 'LOGIN' ''
-    Send-Json $Ctx 200 @{ usuario = $u.usuario; nome = $u.nome; papel = $u.papel }
+    Write-Audit $u.usuario $ip $(if ($u.origem -eq 'ad') { 'LOGIN_AD' } else { 'LOGIN' }) $(if ($u.origem -eq 'ad') { "papel=$($u.papel)" } else { '' })
+    Send-Json $Ctx 200 @{ usuario = $u.usuario; nome = $u.nome; papel = $u.papel; origem = $u.origem }
     return
   }
 
@@ -2092,7 +2271,7 @@ function Invoke-Route($Ctx) {
   $who = $s.usuario
 
   if ($path -eq '/api/me' -and $method -eq 'GET') {
-    Send-Json $Ctx 200 @{ usuario = $s.usuario; nome = $s.nome; papel = $s.papel }; return
+    Send-Json $Ctx 200 @{ usuario = $s.usuario; nome = $s.nome; papel = $s.papel; origem = $(if ($s.origem) { $s.origem } else { 'local' }) }; return
   }
   if ($path -eq '/api/logout' -and $method -eq 'POST') {
     $c = $req.Cookies['noc_sid']; if ($c) { $Sessions.Remove($c.Value) }
@@ -2101,6 +2280,7 @@ function Invoke-Route($Ctx) {
     Send-Json $Ctx 200 @{ ok = $true }; return
   }
   if ($path -eq '/api/me/senha' -and $method -eq 'POST') {
+    if ($s.origem -eq 'ad') { Send-Json $Ctx 400 @{ erro = 'Voce entrou com a conta do AD: a senha e trocada no Windows (Ctrl+Alt+Del > Alterar senha).' }; return }
     $b = Read-Body $Ctx
     $users = Get-Users
     $u = $users.usuarios | Where-Object { $_.usuario -eq $who } | Select-Object -First 1
@@ -2658,6 +2838,42 @@ function Invoke-Route($Ctx) {
       Reset-Rotation
       Write-Audit $who $ip $(if ($acao -eq 'pausar') { 'RODIZIO_PAUSADO' } else { 'RODIZIO_CONTINUADO' }) ''
       Send-Json $Ctx 200 @{ ok = $true; msg = $(if ($acao -eq 'pausar') { 'Rodizio pausado: a parede fica no cenario atual.' } else { 'Rodizio continuando.' }) }; return
+    }
+  }
+
+  # ---- login pelo AD: configuracao e teste (so admin)
+  if ($path -eq '/api/ad' -or $path -eq '/api/ad/testar') {
+    if (-not (Test-Role $s 'admin')) { Send-Json $Ctx 403 @{ erro = 'Somente administradores.' }; return }
+    if ($path -eq '/api/ad' -and $method -eq 'GET') {
+      $r = Get-PublicAd (Get-AdConfig)
+      $r.sessoes = @($Sessions.Values | Where-Object { $_.origem -eq 'ad' -and $_.exp -gt (Get-Date) } | ForEach-Object { "$($_.usuario) ($($_.papel))" } | Sort-Object -Unique)
+      Send-Json $Ctx 200 $r; return
+    }
+    if ($path -eq '/api/ad' -and $method -eq 'DELETE') {
+      Remove-Item -LiteralPath $AdFile -Force -ErrorAction SilentlyContinue
+      Remove-AdSessions
+      Write-Audit $who $ip 'AD_REMOVIDO' ''
+      Send-Json $Ctx 200 @{ ok = $true; msg = 'Login pelo AD removido. Quem entrou pelo AD saiu.' }; return
+    }
+    if ($method -eq 'PUT' -or $method -eq 'POST') {
+      $b = Read-Body $Ctx
+      $a = ConvertTo-AdConfig $b
+      if ($a -is [string]) { Send-Json $Ctx 400 @{ erro = $a }; return }
+      if ($path -eq '/api/ad/testar' -and $method -eq 'POST') {
+        $tu = ([string]$b.teste.usuario).Trim()
+        if (-not $tu -or -not [string]$b.teste.senha) { Send-Json $Ctx 400 @{ erro = 'Para testar, informe um usuario e a senha do AD.' }; return }
+        $r = Invoke-AdLogin $a $tu ([string]$b.teste.senha)
+        Write-Audit $who $ip 'AD_TESTE' "usuario=$tu ok=$([bool]$r.ok) servidor=$($r.servidor)"
+        Send-Json $Ctx 200 @{ ok = [bool]$r.ok; msg = $r.msg; papel = $r.papel; nome = $r.nome; grupos = $r.grupos; servidor = $r.servidor }; return
+      }
+      if ($path -eq '/api/ad' -and $method -eq 'PUT') {
+        $a | Add-Member -NotePropertyName atualizado -NotePropertyValue (Get-Date -Format s) -Force
+        $a | Add-Member -NotePropertyName por -NotePropertyValue $who -Force
+        Write-JsonFile $AdFile $a
+        Remove-AdSessions          # quem entrou pelo AD entra de novo com as regras novas
+        Write-Audit $who $ip 'AD_ALTERADO' "ativo=$($a.ativo) servidores=$($a.servidores) ldaps=$($a.ldaps) dominio=$($a.dominio) admin=$($a.grupos.admin) operador=$($a.grupos.operador) visualizador=$($a.grupos.visualizador) qualquer=$($a.qualquerUsuario)"
+        Send-Json $Ctx 200 @{ ok = $true; msg = $(if ($a.ativo) { 'Login pelo AD salvo e ligado.' } else { 'Configuracao do AD salva (login pelo AD desligado).' }) }; return
+      }
     }
   }
 
