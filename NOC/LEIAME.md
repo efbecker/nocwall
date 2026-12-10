@@ -23,7 +23,7 @@ C:\NOC\
     www\setup.html          assistente de configuração (só aparece enquanto não existe nenhum usuário)
     users.json  audit.log  diag.log
     sites.json              Logins de sites (senhas protegidas pelo Windows/DPAPI)
-    ad.json                 Login pelo AD: servidores, domínio e grupos por papel (sem senha)
+    ad.json                 Login pelo AD: controladores, base DN, grupos por papel e conta de serviço (senha com DPAPI)
     backups\                backups do Update (só SYSTEM e Administradores)
 ```
 
@@ -174,13 +174,25 @@ O template está no repositório em `zabbix/scry_template.yaml` (Zabbix 7.0). Ve
   | `operador` | painéis, cenários, biblioteca e parede |
   | `visualizador` | só ver |
 
-- **Login pelo AD** (Conta → Login pelo AD, só admin): os analistas entram com a conta do domínio (`joao.silva`, `DOMINIO\joao.silva` ou `joao.silva@empresa.local`), sem cadastro no Scry.
-  - Informe os controladores (um ou mais; se um não responder em 3 s, vai para o próximo), o domínio e um grupo do AD para cada papel. Vale nome do grupo ou DN, e grupo dentro de grupo. Quem está em mais de um grupo fica com o papel mais alto.
-  - **Testar** entra no AD com uma conta e mostra em quais grupos ela está e o papel que receberia, sem salvar nada.
-  - O Scry não guarda senha do AD: confere a senha de quem está entrando direto no controlador. Sem LDAPS o login é Kerberos/NTLM assinado e criptografado (a senha não passa em texto); com LDAPS (636) este PC precisa confiar no certificado do controlador.
+- **Login pelo AD** (Conta → Login pelo AD, só admin): os analistas entram com a conta do domínio (`joao.silva`, `DOMINIO\joao.silva` ou `joao.silva@empresa.com.br`), sem cadastro no Scry. Exemplo de preenchimento:
+
+  | Campo | Exemplo | Observação |
+  |---|---|---|
+  | Controladores de domínio | `armazemad01.armazemdc.com.br` | nome DNS ou IP do servidor do AD; vários separados por vírgula (failover de 3 s) |
+  | Segurança / Porta | StartTLS / 389 | ou LDAPS / 636, ou "Assinado, sem TLS" / 389 (Kerberos/NTLM criptografado) |
+  | Verificar o certificado | desmarcado | marque só se este PC confia na CA do AD |
+  | Base DN de busca | `DC=armazemdc,DC=com,DC=br` | a raiz do domínio (ou uma OU); **não** é o DN da conta de serviço |
+  | Filtro de usuário | `(&(objectCategory=person)(objectClass=user)(sAMAccountName={username}))` | `{username}` = o que a pessoa digita, sem o domínio |
+  | Conta de serviço (bind DN) | `CN=zabbix_svc,OU=Serviços,OU=Armazem,DC=armazemdc,DC=com,DC=br` | conta só leitura; com "Assinado, sem TLS" use `DOMINIO\conta`. Em branco, o Scry procura com a conta de quem entra |
+  | Senha da conta de serviço | | guardada com DPAPI (LocalMachine) e nunca mostrada de volta |
+  | Grupos → papel | `GRP-NOC-Admin` em admin | um por linha, nome ou DN; vale grupo dentro de grupo; vale o papel mais alto |
+  | Fora desses grupos | Não entra | ou entra como visualizador/operador |
+
+  - **Testar conexão** usa os dados da tela sem salvar: sem usuário confere a conexão e a conta de serviço; com usuário confere a senha, os grupos e o papel. As mensagens dizem em que etapa falhou (controlador, TLS, conta de serviço, base DN, usuário, grupos).
+  - Com conta de serviço, o Scry acha a pessoa pelo filtro e confere a senha dela com um segundo bind. Toda consulta ao AD roda separada do servidor, com limite de 25 s: um AD lento ou fora do ar não trava nem derruba o Scry.
   - Usuário local (`users.json`) tem prioridade: o `admin` continua entrando mesmo com o AD fora do ar. Para forçar o AD quando existe um local com o mesmo nome, use `DOMINIO\nome`.
   - Quem entra pelo AD troca a senha no Windows, não no Scry. Salvar a configuração do AD desconecta quem entrou pelo AD; tirar alguém do grupo vale no próximo login (a sessão dura até 12 h).
-  - Na auditoria: `LOGIN_AD` (com o papel), `LOGIN_AD_SEM_GRUPO`, `LOGIN_AD_ERRO` (AD fora do ar), `AD_ALTERADO` e `AD_TESTE`.
+  - Na auditoria: `LOGIN_AD` (com o papel), `LOGIN_AD_SEM_GRUPO`, `LOGIN_AD_ERRO` (AD fora do ar), `AD_ALTERADO`, `AD_REMOVIDO` e `AD_TESTE`.
 
 ## Segurança
 

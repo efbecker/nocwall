@@ -304,6 +304,16 @@
   pre.audit { background: #071015; border: 1px solid var(--line); border-radius: 6px; padding: 10px;
     font: 12px/1.5 Consolas, monospace; white-space: pre-wrap; max-height: 60vh; overflow: auto; }
   .hint { font-size: 12px; color: var(--muted); margin-top: 4px; word-break: break-all; }
+  .adgrid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px 12px; margin-top: 12px; align-items: start; }
+  .adgrid .c2 { grid-column: span 2; }
+  #mAd .adgrid:has(textarea) { grid-template-columns: repeat(3, 1fr); }
+  #mAd textarea { width: 100%; resize: vertical; padding: 7px 9px; }
+  #mAd .hint { word-break: normal; }
+  #mAd .hint.warn { color: #ffcf7a; }
+  #mAd details.adv { margin-top: 12px; border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; }
+  #mAd details.adv summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+  #mAd .adtest { margin-top: 18px; border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
+  @media (max-width: 760px) { .adgrid, #mAd .adgrid:has(textarea) { grid-template-columns: 1fr; } .adgrid .c2 { grid-column: auto; } }
   .chk { display: flex; gap: 8px; align-items: center; margin-top: 12px; color: var(--text); font-size: 13px; }
   .chk input { width: auto; }
   .pickgrid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin-top: 10px; }
@@ -824,37 +834,73 @@
 <!-- ============ MODAL: LOGIN PELO AD ============ -->
 <div class="modal hidden" id="mAd">
   <div class="box wide">
-    <h2>Login pelo AD</h2>
-    <div class="muted">Os analistas entram com a conta do domínio (<code>joao.silva</code>, <code>DOMINIO\joao.silva</code> ou <code>joao.silva@empresa.local</code>), sem cadastro no Scry. O papel vem do grupo do AD: quem está em mais de um fica com o mais alto. Vale grupo dentro de grupo. O Scry não guarda senha do AD: ele confere a senha de quem está entrando direto no controlador. Os usuários locais (como o admin) continuam funcionando, inclusive se o AD cair.</div>
-    <label class="chk" style="margin-top:12px"><input type="checkbox" id="adAtivo"> Permitir login com a conta do AD</label>
-    <div class="row4">
-      <div style="grid-column: span 2"><label for="adSrv">Controladores de domínio</label>
-        <input id="adSrv" placeholder="dc1.empresa.local, dc2.empresa.local" autocomplete="off" spellcheck="false"></div>
-      <div><label for="adDom">Domínio</label>
-        <input id="adDom" placeholder="empresa.local ou EMPRESA" autocomplete="off" spellcheck="false"></div>
-      <div><label for="adPorta">Porta</label>
-        <input id="adPorta" placeholder="389 / 636" autocomplete="off" inputmode="numeric"></div>
+    <h2>Login pelo AD <label class="chk" style="display:inline-flex;margin:0 0 0 14px;font-size:13px;font-weight:400"><input type="checkbox" id="adAtivo"> Habilitar login pelo AD</label></h2>
+    <div class="muted">Os analistas entram com o usuário e a senha do domínio (<code>joao.silva</code>, <code>DOMINIO\joao.silva</code> ou <code>joao.silva@empresa.com.br</code>), sem cadastro no Scry. O papel vem dos grupos do AD abaixo. Os usuários locais (como o admin) continuam entrando mesmo com o AD fora do ar.</div>
+
+    <div class="adgrid">
+      <div class="c2"><label for="adSrv">Controladores de domínio</label>
+        <input id="adSrv" placeholder="armazemad01.armazemdc.com.br" autocomplete="off" spellcheck="false">
+        <div class="hint">Nome DNS (ou IP) do servidor do AD, sem <code>ldap://</code>. Mais de um: separe por vírgula; se um não responder em 3 s, vai o próximo.</div></div>
+      <div><label for="adSeg">Segurança</label>
+        <select id="adSeg">
+          <option value="starttls">StartTLS (porta 389)</option>
+          <option value="ldaps">LDAPS (porta 636)</option>
+          <option value="negotiate">Assinado, sem TLS (porta 389)</option>
+        </select></div>
+      <div><label for="adPorta">Porta</label><input id="adPorta" placeholder="389" autocomplete="off" inputmode="numeric"></div>
     </div>
-    <div class="hint" style="word-break:normal">Um ou mais, separados por vírgula: se o primeiro não responder em 3 s, o Scry tenta o próximo. Pode ser só o nome do domínio (empresa.local), que o DNS já aponta para os controladores.</div>
-    <label class="chk"><input type="checkbox" id="adLdaps"> Usar LDAPS (porta 636, conexão com TLS)</label>
-    <div class="hint" style="word-break:normal">Sem LDAPS a senha também não passa em texto: o Scry entra com Kerberos/NTLM assinado e criptografado. Com LDAPS, este PC precisa confiar no certificado do controlador (em PC no domínio, normalmente já confia).</div>
-    <label for="adBase">Base de busca (opcional)</label>
-    <input id="adBase" placeholder="em branco: o domínio inteiro (ex.: OU=NOC,DC=empresa,DC=local)" autocomplete="off" spellcheck="false">
-    <h2 style="margin-top:18px;font-size:15px">Grupos do AD por papel</h2>
-    <div class="hint" style="word-break:normal">Nome do grupo (ex.: <code>GRP-NOC-Operadores</code>) ou o DN completo. Deixe em branco o papel que não for usar.</div>
-    <div class="row4">
-      <div><label for="adGA">admin (tudo)</label><input id="adGA" autocomplete="off" spellcheck="false"></div>
-      <div><label for="adGO">operador (muda a parede)</label><input id="adGO" autocomplete="off" spellcheck="false"></div>
-      <div><label for="adGV">visualizador (só vê)</label><input id="adGV" autocomplete="off" spellcheck="false"></div>
+    <label class="chk" id="adCertWrap"><input type="checkbox" id="adCert"> Verificar o certificado do controlador de domínio</label>
+    <div class="hint" id="adSegHint"></div>
+
+    <div class="adgrid">
+      <div class="c2"><label for="adBase">Base DN de busca</label>
+        <input id="adBase" placeholder="DC=armazemdc,DC=com,DC=br" autocomplete="off" spellcheck="false">
+        <div class="hint">A raiz do domínio (ou uma OU) onde estão os usuários, ex.: <code>DC=armazemdc,DC=com,DC=br</code>. Não é o DN da conta de serviço. Em branco: o domínio inteiro.</div>
+        <div class="hint warn" id="adBaseWarn"></div></div>
+      <div class="c2"><label for="adFiltro">Filtro de usuário</label>
+        <input id="adFiltro" autocomplete="off" spellcheck="false">
+        <div class="hint"><code>{username}</code> é trocado pelo usuário digitado no login (sem o domínio).</div></div>
     </div>
-    <label class="chk"><input type="checkbox" id="adQualquer"> Qualquer usuário do domínio que não esteja nesses grupos entra como visualizador</label>
-    <h2 style="margin-top:18px;font-size:15px">Testar com uma conta</h2>
-    <div class="row4">
-      <div><label for="adTU">Usuário do AD</label><input id="adTU" autocomplete="off" spellcheck="false"></div>
-      <div><label for="adTP">Senha</label><input id="adTP" type="password" autocomplete="new-password"></div>
-      <div style="align-self:end"><button id="adTest">Testar</button></div>
+
+    <div class="adgrid">
+      <div class="c2"><label for="adSvc">Conta de serviço (bind DN)</label>
+        <input id="adSvc" placeholder="CN=zabbix_svc,OU=Serviços,OU=Armazem,DC=armazemdc,DC=com,DC=br" autocomplete="off" spellcheck="false">
+        <div class="hint">Conta comum do domínio, só leitura, usada para achar o usuário e os grupos. Pode ser o DN ou <code>DOMINIO\conta</code>. Em branco: o Scry procura com a própria conta de quem está entrando.</div></div>
+      <div class="c2"><label for="adSvcPw">Senha da conta de serviço</label>
+        <input id="adSvcPw" type="password" autocomplete="new-password">
+        <div class="hint">Guardada criptografada pelo Windows e nunca mostrada de volta.</div></div>
     </div>
-    <div class="hint" id="adRes" style="word-break:normal"></div>
+
+    <details class="adv">
+      <summary>Opções avançadas</summary>
+      <label for="adDom">Domínio para quem digita só o usuário (opcional)</label>
+      <input id="adDom" placeholder="armazemdc.com.br ou ARMAZEMDC" autocomplete="off" spellcheck="false">
+      <div class="hint">Nome do domínio, não do servidor. Em branco, o Scry tira da Base DN (DC=armazemdc,DC=com,DC=br → armazemdc.com.br). Só é usado sem conta de serviço.</div>
+    </details>
+
+    <h2 style="margin-top:18px;font-size:15px">Grupos do AD → papel no Scry</h2>
+    <div class="hint" style="word-break:normal">Um grupo por linha, pelo nome (ex.: <code>GRP-NOC-Operadores</code>) ou pelo DN completo. Vale grupo dentro de grupo. Se a pessoa estiver em mais de um, vale o papel mais alto, conferido a cada login.</div>
+    <div class="adgrid">
+      <div><label for="adGA">admin (tudo)</label><textarea id="adGA" rows="3" spellcheck="false"></textarea></div>
+      <div><label for="adGO">operador (muda a parede)</label><textarea id="adGO" rows="3" spellcheck="false"></textarea></div>
+      <div><label for="adGV">visualizador (só vê)</label><textarea id="adGV" rows="3" spellcheck="false"></textarea></div>
+    </div>
+    <label for="adFora">Usuário do AD fora desses grupos</label>
+    <select id="adFora" style="max-width:360px">
+      <option value="">Não entra</option>
+      <option value="visualizador">Entra como visualizador</option>
+      <option value="operador">Entra como operador</option>
+    </select>
+
+    <div class="adtest">
+      <div class="adgrid" style="margin-top:0">
+        <div><label for="adTU">Usuário de teste (opcional)</label><input id="adTU" placeholder="joao.silva" autocomplete="off" spellcheck="false"></div>
+        <div><label for="adTP">Senha do usuário de teste</label><input id="adTP" type="password" autocomplete="new-password"></div>
+        <div style="align-self:end"><button id="adTest">Testar conexão</button></div>
+      </div>
+      <div class="hint">Testa os dados da tela, mesmo antes de salvar. Sem usuário, confere só a conexão e a conta de serviço; com usuário, confere a senha e mostra o papel que ele receberia.</div>
+      <div class="hint" id="adRes" style="word-break:normal;white-space:pre-line"></div>
+    </div>
     <div class="hint" id="adInfo" style="word-break:normal"></div>
     <div class="foot">
       <button class="danger" id="adDel">Remover</button>
@@ -929,11 +975,12 @@ function toast(msg, isErr = false, undo = null) {
 }
 
 async function api(method, path, body) {
-  const r = await fetch(path, {
+  let r;
+  try { r = await fetch(path, {
     method, credentials: "same-origin",
     headers: { "Content-Type": "application/json", "X-NOC": "1" },
     body: body === undefined ? undefined : JSON.stringify(body)
-  });
+  }); } catch (e) { throw new Error("Sem resposta do Scry (a conexão caiu ou o serviço está reiniciando). Recarregue a página e tente de novo."); }
   let data = null;
   try { data = await r.json(); } catch (_) {}
   if (r.status === 409 && data && data.setup) { location.reload(); throw new Error(data.erro); }   // configuracao inicial pendente
@@ -2408,39 +2455,63 @@ $("nuAdd").onclick = async () => {
 
 // ---------------------------------------------------------------- login pelo AD (admin)
 const AD_ROLES = { admin: "adGA", operador: "adGO", visualizador: "adGV" };
+let adCfg = null;
 const adBody = () => ({
-  ativo: $("adAtivo").checked, servidores: $("adSrv").value.trim(), dominio: $("adDom").value.trim(), porta: $("adPorta").value.trim(),
-  ldaps: $("adLdaps").checked, baseDN: $("adBase").value.trim(), qualquerUsuario: $("adQualquer").checked,
+  ativo: $("adAtivo").checked, servidores: $("adSrv").value.trim(), seguranca: $("adSeg").value, porta: $("adPorta").value.trim(),
+  verificarCert: $("adCert").checked, dominio: $("adDom").value.trim(), baseDN: $("adBase").value.trim(), filtro: $("adFiltro").value.trim(),
+  contaServico: $("adSvc").value.trim(), senhaServico: $("adSvcPw").value, foraGrupos: $("adFora").value,
   grupos: Object.fromEntries(Object.entries(AD_ROLES).map(([r, id]) => [r, $(id).value.trim()]))
 });
+const AD_PORTA = { starttls: "389", negotiate: "389", ldaps: "636" };
+function adSegUi() {
+  const seg = $("adSeg").value, tls = seg !== "negotiate";
+  $("adPorta").placeholder = AD_PORTA[seg];
+  $("adCertWrap").classList.toggle("hidden", !tls);
+  $("adSegHint").textContent = tls
+    ? "Com TLS a senha vai criptografada. Desmarque a verificação se este PC não confia no certificado do controlador (CA interna não instalada aqui)."
+    : "Sem TLS: o Scry entra com Kerberos/NTLM assinado e criptografado (a senha não passa em texto). Aqui a conta de serviço precisa ser DOMINIO\\conta, não DN.";
+}
+function adBaseCheck() {
+  const v = $("adBase").value.trim();
+  $("adBaseWarn").textContent = /^CN=/i.test(v) && !/^CN=Users,/i.test(v)
+    ? "⚠ Isso parece o DN de uma conta. A base é a raiz do domínio, ex.: " + (v.match(/DC=[^,]+/gi) || ["DC=empresa", "DC=local"]).join(",") : "";
+}
+$("adSeg").onchange = () => { const p = $("adPorta").value.trim(); if (!p || Object.values(AD_PORTA).includes(p)) $("adPorta").value = AD_PORTA[$("adSeg").value]; adSegUi(); };
+$("adBase").oninput = adBaseCheck;
 $("btnAd").onclick = async () => {
   try {
-    const a = await api("GET", "/api/ad");
+    const a = adCfg = await api("GET", "/api/ad");
     $("adAtivo").checked = a.configurado ? !!a.ativo : true;
-    $("adSrv").value = a.servidores || ""; $("adDom").value = a.dominio || ""; $("adPorta").value = a.porta || "";
-    $("adLdaps").checked = !!a.ldaps; $("adBase").value = a.baseDN || ""; $("adQualquer").checked = !!a.qualquerUsuario;
+    $("adSrv").value = a.servidores || ""; $("adSeg").value = a.seguranca || "starttls"; $("adPorta").value = a.porta || "";
+    $("adCert").checked = a.configurado ? !!a.verificarCert : false;
+    $("adDom").value = a.dominio || ""; $("adBase").value = a.baseDN || ""; $("adFiltro").value = a.filtro || a.filtroPadrao || "";
+    $("adSvc").value = a.contaServico || ""; $("adSvcPw").value = "";
+    $("adSvcPw").placeholder = a.temSenhaServico ? "•••••••• (salva; digite só para trocar)" : "";
+    $("adFora").value = a.foraGrupos || "";
+    if (!a.configurado) { $("adSeg").value = "starttls"; $("adPorta").value = "389"; }
     for (const [r, id] of Object.entries(AD_ROLES)) $(id).value = (a.grupos && a.grupos[r]) || "";
     $("adTU").value = ""; $("adTP").value = ""; $("adRes").textContent = ""; $("adRes").style.color = "";
     const quando = a.atualizado ? new Date(a.atualizado).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" }) : "?";
-    $("adInfo").textContent = (a.configurado ? `Salvo por ${a.por || "?"} em ${quando}. ` : "Ainda não configurado. ")
+    $("adInfo").textContent = (a.configurado ? `Salvo por ${a.por || "?"} em ${quando}. ` : "Ainda não salvo. ")
       + (a.sessoes && a.sessoes.length ? `Conectados agora pelo AD: ${a.sessoes.join(", ")}. Salvar desconecta essas pessoas (elas entram de novo com as regras novas).` : "");
     $("adDel").classList.toggle("hidden", !a.configurado);
+    adSegUi(); adBaseCheck();
     openModal("mAd"); (a.servidores ? $("adTU") : $("adSrv")).focus();
   } catch (e) { toast(e.message, true); }
 };
-$("adLdaps").onchange = () => { const p = $("adPorta").value.trim(); if (!p || p === "389" || p === "636") $("adPorta").value = $("adLdaps").checked ? "636" : ""; };
+const adFmt = (v) => String(v).replace(/ nao encontrado/g, ": grupo não encontrado").replace(/ nao$/g, ": não").replace(/ nao,/g, ": não,").replace(/ sim(,|$)/g, ": sim$1");
 $("adTest").onclick = async () => {
-  $("adRes").textContent = "Testando…"; $("adRes").style.color = "";
+  $("adRes").textContent = "Testando…"; $("adRes").style.color = ""; $("adTest").disabled = true;
   try {
     const r = await api("POST", "/api/ad/testar", { ...adBody(), teste: { usuario: $("adTU").value.trim(), senha: $("adTP").value } });
-    const g = r.grupos ? " Grupos: " + Object.entries(r.grupos).filter(([, v]) => v !== "-").map(([k, v]) => `${k} = ${v === "nao" ? "não" : v === "grupo nao encontrado" ? "grupo não encontrado" : v}`).join(" · ") + "." : "";
-    $("adRes").textContent = (r.ok ? "✓ " : "✗ ") + r.msg + g + (r.servidor ? ` (servidor ${r.servidor})` : "");
+    const g = r.grupos ? "\n" + Object.entries(r.grupos).filter(([, v]) => v !== "-").map(([k, v]) => `${k}: ${adFmt(v)}`).join("\n") : "";
+    $("adRes").textContent = (r.ok ? "✓ " : "✗ ") + r.msg + g;
     $("adRes").style.color = r.ok ? "var(--ok)" : "#ff9b9e";
   } catch (e) { $("adRes").textContent = "✗ " + e.message; $("adRes").style.color = "#ff9b9e"; }
-  $("adTP").value = "";
+  $("adTest").disabled = false; $("adTP").value = "";
 };
 $("adSave").onclick = async () => {
-  try { const r = await api("PUT", "/api/ad", adBody()); toast(r.msg); closeModal("mAd"); }
+  try { const r = await api("PUT", "/api/ad", adBody()); $("adSvcPw").value = ""; toast(r.msg); closeModal("mAd"); }
   catch (e) { toast(e.message, true); }
 };
 $("adDel").onclick = async () => {
