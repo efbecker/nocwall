@@ -1,12 +1,13 @@
 # Gera o pacote de instalacao (Scry-vX.Y.Z.zip).
 # - Em todo push/PR: confere os scripts e deixa o zip em "Artifacts" da execucao.
-# - Ao criar uma tag vX.Y.Z: publica o zip na aba "Releases" do repositorio.
+# - Ao criar uma tag vX.Y.Z (ou X.Y.Z, sem o "v"): publica o zip na aba "Releases" do repositorio.
+# - Em push na main: se ja existe um Release da versao do codigo (vX.Y.Z ou X.Y.Z) sem o zip, anexa o zip.
 name: Pacote Windows
 
 on:
   push:
     branches: [main]
-    tags: ['v*']
+    tags: ['v*', '[0-9]*']
   pull_request:
   workflow_dispatch:
 
@@ -34,12 +35,12 @@ jobs:
           if ($erros) { exit 1 }
           Write-Host "Scripts OK"
 
-      - name: Conferir se a tag bate com a versao do codigo (so em tags v*)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Conferir se a tag bate com a versao do codigo (so em tags)
+        if: startsWith(github.ref, 'refs/tags/')
         shell: powershell
         run: |
           $v = [regex]::Match((Get-Content NOC\Manager\NocManager.ps1 -Raw), "\`$Version\s*=\s*'([^']+)'").Groups[1].Value
-          if ("v$v" -ne "${{ github.ref_name }}") {
+          if ("v$v" -ne "${{ github.ref_name }}" -and "$v" -ne "${{ github.ref_name }}") {
             Write-Host "::error::A tag ${{ github.ref_name }} aponta para um commit com a versao $v no NocManager.ps1. Crie o Release a partir do commit certo da main (ou ajuste o `$Version)."
             exit 1
           }
@@ -54,9 +55,32 @@ jobs:
           name: scry-pacote
           path: dist/*.zip
 
-      - name: Publicar na aba Releases (so em tags v*)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publicar na aba Releases (so em tags)
+        if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           files: dist/*.zip
           generate_release_notes: true
+
+      # Rede de seguranca: se alguem criou o Release pela tela com uma tag que nao disparou o
+      # workflow (ex.: "1.15.0" sem o "v"), o proximo push na main anexa o zip que faltou.
+      - name: Completar Release da versao atual que esteja sem o pacote (so em push na main)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = [regex]::Match((Get-Content NOC\Manager\NocManager.ps1 -Raw), "\`$Version\s*=\s*'([^']+)'").Groups[1].Value
+          $zip = Get-ChildItem dist\Scry-v*.zip | Select-Object -First 1
+          foreach ($tag in @("v$v", "$v")) {
+            $json = gh release view $tag --repo $env:GITHUB_REPOSITORY --json assets 2>$null
+            if ($LASTEXITCODE -ne 0 -or -not $json) { continue }
+            $assets = @(($json | ConvertFrom-Json).assets | Where-Object { $_.name -like 'Scry-v*.zip' })
+            if ($assets.Count) { Write-Host "Release $tag ja tem o pacote: $($assets[0].name)"; exit 0 }
+            gh release upload $tag $zip.FullName --repo $env:GITHUB_REPOSITORY
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            Write-Host "Pacote $($zip.Name) anexado ao Release $tag"
+            exit 0
+          }
+          Write-Host "Nenhum Release da versao $v ainda; nada a fazer."
+          exit 0
