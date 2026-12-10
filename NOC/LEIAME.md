@@ -23,6 +23,7 @@ C:\NOC\
     www\setup.html          assistente de configuração (só aparece enquanto não existe nenhum usuário)
     users.json  audit.log  diag.log
     sites.json              Logins de sites (senhas protegidas pelo Windows/DPAPI)
+    ad.json                 Login pelo AD: servidores, domínio e grupos por papel (sem senha)
     backups\                backups do Update (só SYSTEM e Administradores)
 ```
 
@@ -171,6 +172,14 @@ O template está no repositório em `zabbix/scry_template.yaml` (Zabbix 7.0). Ve
   | `operador` | painéis, cenários, biblioteca e parede |
   | `visualizador` | só ver |
 
+- **Login pelo AD** (Conta → Login pelo AD, só admin): os analistas entram com a conta do domínio (`joao.silva`, `DOMINIO\joao.silva` ou `joao.silva@empresa.local`), sem cadastro no Scry.
+  - Informe os controladores (um ou mais; se um não responder em 3 s, vai para o próximo), o domínio e um grupo do AD para cada papel. Vale nome do grupo ou DN, e grupo dentro de grupo. Quem está em mais de um grupo fica com o papel mais alto.
+  - **Testar** entra no AD com uma conta e mostra em quais grupos ela está e o papel que receberia, sem salvar nada.
+  - O Scry não guarda senha do AD: confere a senha de quem está entrando direto no controlador. Sem LDAPS o login é Kerberos/NTLM assinado e criptografado (a senha não passa em texto); com LDAPS (636) este PC precisa confiar no certificado do controlador.
+  - Usuário local (`users.json`) tem prioridade: o `admin` continua entrando mesmo com o AD fora do ar. Para forçar o AD quando existe um local com o mesmo nome, use `DOMINIO\nome`.
+  - Quem entra pelo AD troca a senha no Windows, não no Scry. Salvar a configuração do AD desconecta quem entrou pelo AD; tirar alguém do grupo vale no próximo login (a sessão dura até 12 h).
+  - Na auditoria: `LOGIN_AD` (com o papel), `LOGIN_AD_SEM_GRUPO`, `LOGIN_AD_ERRO` (AD fora do ar), `AD_ALTERADO` e `AD_TESTE`.
+
 ## Segurança
 
 - Só HTTPS. A sessão expira em 12 h, com cookie `HttpOnly`, `Secure` e `SameSite=Strict`, e as alterações exigem um cabeçalho anti-CSRF.
@@ -192,5 +201,6 @@ O template está no repositório em `zabbix/scry_template.yaml` (Zabbix 7.0). Ve
 | Painel vermelho (offline) | A janela está fechada ou foi aberta sem a porta de depuração. Use **Reabrir**. |
 | Grade diferente da parede | O `layout.json` é regravado pelo watchdog a cada 5 min. Confira a escala 100% e o arranjo das telas no Windows. |
 | Atualização deu errado | `Update-NocManager.ps1 -Reverter` restaura o código do último backup. |
+| Login pelo AD não entra | **Conta → Login pelo AD → Testar** com a conta: mostra se a senha foi aceita, se o controlador respondeu e em quais grupos a pessoa está. "Não consegui falar com o AD" é rede/porta (389 ou 636) ou certificado do LDAPS; os usuários locais continuam entrando. |
 | Esqueci a senha do admin | `powershell -ExecutionPolicy Bypass -File C:\NOC\Manager\NocManager.ps1 -NovoAdmin admin` (como Administrador) |
 | Remover tudo | `Install-NocManager.ps1 -Remover`. Os arquivos, usuários e auditoria são mantidos. |

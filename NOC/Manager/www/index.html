@@ -287,8 +287,8 @@
       <div class="descriptor">Video Wall</div>
       <div class="slogan">Veja o <b>topo</b> da operação.</div>
     </div>
-    <label for="lu">Usuário</label>
-    <input id="lu" name="username" autocomplete="username" required>
+    <label for="lu">Usuário <span class="muted" id="luHint" style="font-size:12px">(local ou do domínio)</span></label>
+    <input id="lu" name="username" autocomplete="username" placeholder="joao.silva ou DOMINIO\joao.silva" required>
     <label for="lp">Senha</label>
     <input id="lp" name="password" type="password" autocomplete="current-password" required>
     <button class="primary" type="submit">Entrar</button>
@@ -312,6 +312,7 @@
           <button id="btnGraf" class="hidden">Login do Grafana</button>
           <button id="btnSites" class="hidden">Logins de sites</button>
           <button id="btnUsers" class="hidden">Usuários</button>
+          <button id="btnAd" class="hidden">Login pelo AD</button>
           <button id="btnAudit" class="hidden">Auditoria</button>
           <button id="btnLogout">Sair</button>
         </div>
@@ -645,7 +646,7 @@
 <div class="modal hidden" id="mUsers">
   <div class="box wide">
     <h2>Usuários</h2>
-    <div class="muted">Papéis: <b>admin</b> (tudo, inclusive mosaico, usuários e auditoria) · <b>operador</b> (altera painéis, cenários e biblioteca) · <b>visualizador</b> (só vê).</div>
+    <div class="muted">Papéis: <b>admin</b> (tudo, inclusive mosaico, usuários e auditoria) · <b>operador</b> (altera painéis, cenários e biblioteca) · <b>visualizador</b> (só vê). Quem entra pela conta do domínio não aparece aqui: o papel vem do grupo do AD (Conta › Login pelo AD).</div>
     <table>
       <thead><tr><th>Usuário</th><th>Nome</th><th>Papel</th><th>Ativo</th><th>Nova senha</th><th></th></tr></thead>
       <tbody id="uBody"></tbody>
@@ -660,6 +661,49 @@
       <div><button class="primary" id="nuAdd">Criar</button></div>
     </div>
     <div class="foot"><button data-close>Fechar</button></div>
+  </div>
+</div>
+
+<!-- ============ MODAL: LOGIN PELO AD ============ -->
+<div class="modal hidden" id="mAd">
+  <div class="box wide">
+    <h2>Login pelo AD</h2>
+    <div class="muted">Os analistas entram com a conta do domínio (<code>joao.silva</code>, <code>DOMINIO\joao.silva</code> ou <code>joao.silva@empresa.local</code>), sem cadastro no Scry. O papel vem do grupo do AD: quem está em mais de um fica com o mais alto. Vale grupo dentro de grupo. O Scry não guarda senha do AD: ele confere a senha de quem está entrando direto no controlador. Os usuários locais (como o admin) continuam funcionando, inclusive se o AD cair.</div>
+    <label class="chk" style="margin-top:12px"><input type="checkbox" id="adAtivo"> Permitir login com a conta do AD</label>
+    <div class="row4">
+      <div style="grid-column: span 2"><label for="adSrv">Controladores de domínio</label>
+        <input id="adSrv" placeholder="dc1.empresa.local, dc2.empresa.local" autocomplete="off" spellcheck="false"></div>
+      <div><label for="adDom">Domínio</label>
+        <input id="adDom" placeholder="empresa.local ou EMPRESA" autocomplete="off" spellcheck="false"></div>
+      <div><label for="adPorta">Porta</label>
+        <input id="adPorta" placeholder="389 / 636" autocomplete="off" inputmode="numeric"></div>
+    </div>
+    <div class="hint" style="word-break:normal">Um ou mais, separados por vírgula: se o primeiro não responder em 3 s, o Scry tenta o próximo. Pode ser só o nome do domínio (empresa.local), que o DNS já aponta para os controladores.</div>
+    <label class="chk"><input type="checkbox" id="adLdaps"> Usar LDAPS (porta 636, conexão com TLS)</label>
+    <div class="hint" style="word-break:normal">Sem LDAPS a senha também não passa em texto: o Scry entra com Kerberos/NTLM assinado e criptografado. Com LDAPS, este PC precisa confiar no certificado do controlador (em PC no domínio, normalmente já confia).</div>
+    <label for="adBase">Base de busca (opcional)</label>
+    <input id="adBase" placeholder="em branco: o domínio inteiro (ex.: OU=NOC,DC=empresa,DC=local)" autocomplete="off" spellcheck="false">
+    <h2 style="margin-top:18px;font-size:15px">Grupos do AD por papel</h2>
+    <div class="hint" style="word-break:normal">Nome do grupo (ex.: <code>GRP-NOC-Operadores</code>) ou o DN completo. Deixe em branco o papel que não for usar.</div>
+    <div class="row4">
+      <div><label for="adGA">admin (tudo)</label><input id="adGA" autocomplete="off" spellcheck="false"></div>
+      <div><label for="adGO">operador (muda a parede)</label><input id="adGO" autocomplete="off" spellcheck="false"></div>
+      <div><label for="adGV">visualizador (só vê)</label><input id="adGV" autocomplete="off" spellcheck="false"></div>
+    </div>
+    <label class="chk"><input type="checkbox" id="adQualquer"> Qualquer usuário do domínio que não esteja nesses grupos entra como visualizador</label>
+    <h2 style="margin-top:18px;font-size:15px">Testar com uma conta</h2>
+    <div class="row4">
+      <div><label for="adTU">Usuário do AD</label><input id="adTU" autocomplete="off" spellcheck="false"></div>
+      <div><label for="adTP">Senha</label><input id="adTP" type="password" autocomplete="new-password"></div>
+      <div style="align-self:end"><button id="adTest">Testar</button></div>
+    </div>
+    <div class="hint" id="adRes" style="word-break:normal"></div>
+    <div class="hint" id="adInfo" style="word-break:normal"></div>
+    <div class="foot">
+      <button class="danger" id="adDel">Remover</button>
+      <button data-close>Fechar</button>
+      <button class="primary" id="adSave">Salvar</button>
+    </div>
   </div>
 </div>
 
@@ -792,7 +836,9 @@ wireMenu("btnMenu", "menuUser"); wireMenu("btnScnMenu", "menuScn"); wireMenu("bt
 // ---------------------------------------------------------------- app
 async function startApp() {
   $("login").classList.add("hidden"); $("app").classList.remove("hidden");
-  $("who").textContent = `${me.nome} · ${me.papel}`;
+  $("who").textContent = `${me.nome} · ${me.papel}` + (me.origem === "ad" ? " · AD" : "");
+  $("btnPwd").classList.toggle("hidden", me.origem === "ad");
+  $("btnAd").classList.toggle("hidden", !can("admin"));
   $("btnUsers").classList.toggle("hidden", !can("admin"));
   $("btnGraf").classList.toggle("hidden", !can("admin"));
   $("btnSites").classList.toggle("hidden", !can("admin"));
@@ -1843,6 +1889,48 @@ $("nuAdd").onclick = async () => {
   const body = { usuario: $("nuU").value.trim(), nome: $("nuN").value.trim(), papel: $("nuP").value, senha: $("nuS").value };
   try { const r = await api("POST", "/api/usuarios", body); toast(r.msg); ["nuU", "nuN", "nuS"].forEach(i => $(i).value = ""); await loadUsers(); }
   catch (e) { toast(e.message, true); }
+};
+
+// ---------------------------------------------------------------- login pelo AD (admin)
+const AD_ROLES = { admin: "adGA", operador: "adGO", visualizador: "adGV" };
+const adBody = () => ({
+  ativo: $("adAtivo").checked, servidores: $("adSrv").value.trim(), dominio: $("adDom").value.trim(), porta: $("adPorta").value.trim(),
+  ldaps: $("adLdaps").checked, baseDN: $("adBase").value.trim(), qualquerUsuario: $("adQualquer").checked,
+  grupos: Object.fromEntries(Object.entries(AD_ROLES).map(([r, id]) => [r, $(id).value.trim()]))
+});
+$("btnAd").onclick = async () => {
+  try {
+    const a = await api("GET", "/api/ad");
+    $("adAtivo").checked = a.configurado ? !!a.ativo : true;
+    $("adSrv").value = a.servidores || ""; $("adDom").value = a.dominio || ""; $("adPorta").value = a.porta || "";
+    $("adLdaps").checked = !!a.ldaps; $("adBase").value = a.baseDN || ""; $("adQualquer").checked = !!a.qualquerUsuario;
+    for (const [r, id] of Object.entries(AD_ROLES)) $(id).value = (a.grupos && a.grupos[r]) || "";
+    $("adTU").value = ""; $("adTP").value = ""; $("adRes").textContent = ""; $("adRes").style.color = "";
+    const quando = a.atualizado ? new Date(a.atualizado).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" }) : "?";
+    $("adInfo").textContent = (a.configurado ? `Salvo por ${a.por || "?"} em ${quando}. ` : "Ainda não configurado. ")
+      + (a.sessoes && a.sessoes.length ? `Conectados agora pelo AD: ${a.sessoes.join(", ")}. Salvar desconecta essas pessoas (elas entram de novo com as regras novas).` : "");
+    $("adDel").classList.toggle("hidden", !a.configurado);
+    openModal("mAd"); (a.servidores ? $("adTU") : $("adSrv")).focus();
+  } catch (e) { toast(e.message, true); }
+};
+$("adLdaps").onchange = () => { const p = $("adPorta").value.trim(); if (!p || p === "389" || p === "636") $("adPorta").value = $("adLdaps").checked ? "636" : ""; };
+$("adTest").onclick = async () => {
+  $("adRes").textContent = "Testando…"; $("adRes").style.color = "";
+  try {
+    const r = await api("POST", "/api/ad/testar", { ...adBody(), teste: { usuario: $("adTU").value.trim(), senha: $("adTP").value } });
+    const g = r.grupos ? " Grupos: " + Object.entries(r.grupos).filter(([, v]) => v !== "-").map(([k, v]) => `${k} = ${v === "nao" ? "não" : v === "grupo nao encontrado" ? "grupo não encontrado" : v}`).join(" · ") + "." : "";
+    $("adRes").textContent = (r.ok ? "✓ " : "✗ ") + r.msg + g + (r.servidor ? ` (servidor ${r.servidor})` : "");
+    $("adRes").style.color = r.ok ? "var(--ok)" : "#ff9b9e";
+  } catch (e) { $("adRes").textContent = "✗ " + e.message; $("adRes").style.color = "#ff9b9e"; }
+  $("adTP").value = "";
+};
+$("adSave").onclick = async () => {
+  try { const r = await api("PUT", "/api/ad", adBody()); toast(r.msg); closeModal("mAd"); }
+  catch (e) { toast(e.message, true); }
+};
+$("adDel").onclick = async () => {
+  if (!confirm("Remover o login pelo AD? Só os usuários locais vão conseguir entrar.")) return;
+  try { const r = await api("DELETE", "/api/ad"); toast(r.msg); closeModal("mAd"); } catch (e) { toast(e.message, true); }
 };
 
 // ---------------------------------------------------------------- auditoria
