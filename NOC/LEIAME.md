@@ -188,6 +188,11 @@ O template está no repositório em `zabbix/scry_template.yaml` (Zabbix 7.0). Ve
   | Grupos → papel | `GRP-NOC-Admin` em admin | um por linha, nome ou DN; vale grupo dentro de grupo; vale o papel mais alto |
   | Fora desses grupos | Não entra | ou entra como visualizador/operador |
 
+  - **Duas formas de liberar alguém** (podem conviver):
+    1. **Cadastro** em Conta → Usuários com **Origem da senha = Active Directory**: informe o usuário do domínio (ex.: `eduardo.becker`) e o papel. Não tem senha no Scry: a senha é conferida no AD e o papel é o do cadastro, sem depender de grupo. Desativar ou excluir o cadastro tira o acesso na hora.
+    2. **Grupos do AD** (opcional) em Conta → Login pelo AD, para liberar equipes inteiras sem cadastrar cada um.
+    Quem não está cadastrado nem nos grupos segue a opção "Usuário do AD que não está cadastrado nem nesses grupos": não entra (padrão), visualizador ou operador.
+  - Precisa existir sempre pelo menos um **admin local** ativo, para entrar mesmo com o AD fora do ar.
   - **Testar conexão** usa os dados da tela sem salvar: sem usuário confere a conexão e a conta de serviço; com usuário confere a senha, os grupos e o papel. As mensagens dizem em que etapa falhou (controlador, TLS, conta de serviço, base DN, usuário, grupos).
   - Com conta de serviço, o Scry acha a pessoa pelo filtro e confere a senha dela com um segundo bind. Toda consulta ao AD roda separada do servidor, com limite de 25 s: um AD lento ou fora do ar não trava nem derruba o Scry.
   - Usuário local (`users.json`) tem prioridade: o `admin` continua entrando mesmo com o AD fora do ar. Para forçar o AD quando existe um local com o mesmo nome, use `DOMINIO\nome`.
