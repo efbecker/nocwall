@@ -118,5 +118,5 @@ Prefira links do Grafana com `refresh=30s` ou mais e com `&kiosk`. A interface a
 ## Depois de instalado
 
 - **Atualizar** para uma versão nova: extraia o pacote novo fora de `C:\NOC` e dê dois cliques no `INSTALAR.cmd` dele (ele detecta a instalação e roda o `Update-NocManager.ps1`; detalhes no `LEIAME.md`).
-- **Renovar o certificado** quando o curinga vencer: rode de novo o passo 4 com o PFX novo.
+- **Renovar o certificado** quando o curinga vencer: em **Conta › Certificado e domínio**, envie o PFX novo (vale na hora), ou rode de novo o passo 4 com ele.
 - **Manual de uso** e solução de problemas do dia a dia: `C:\NOC\LEIAME.md`.

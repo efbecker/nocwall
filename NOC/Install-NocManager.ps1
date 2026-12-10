@@ -74,8 +74,14 @@ Write-Host "[1/5] Arquivos desbloqueados." -ForegroundColor Cyan
 
 # ---------------------------------------------------------------- 2. admin
 $usersFile = Join-Path $Root 'Manager\users.json'
+# dominio salvo pela tela (Conta > Certificado e dominio): vale quando -HostName nao foi informado
+$hostDaTela = $false
+$httpsFile = Join-Path $Root 'Manager\https.json'
+if (-not $PSBoundParameters.ContainsKey('HostName') -and (Test-Path $httpsFile)) {
+  try { $hd = [string](Get-Content -Path $httpsFile -Raw -Encoding UTF8 | ConvertFrom-Json).dominio; if ($hd) { $HostName = $hd; $hostDaTela = $true } } catch {}
+}
 # -Setup sem -HostName: endereco = IP do PC (o redirecionamento http -> https usa o endereco digitado)
-$hostFromIp = $Setup -and -not $PSBoundParameters.ContainsKey('HostName')
+$hostFromIp = $Setup -and -not $PSBoundParameters.ContainsKey('HostName') -and -not $hostDaTela
 if ($hostFromIp) { $HostName = $env:COMPUTERNAME }
 if ($Setup -and -not (Test-Path $usersFile)) {
   Write-Host "[2/5] Admin: sera criado no assistente de configuracao (navegador)." -ForegroundColor Cyan
