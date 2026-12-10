@@ -369,6 +369,7 @@
           <button id="btnManut">Manutenção automática</button>
           <button id="btnGraf" class="hidden">Login do Grafana</button>
           <button id="btnSites" class="hidden">Logins de sites</button>
+          <button id="btnCert" class="hidden">Certificado e domínio</button>
           <button id="btnUsers" class="hidden">Usuários</button>
           <button id="btnAd" class="hidden">Login pelo AD</button>
           <button id="btnAudit" class="hidden">Auditoria</button>
@@ -712,6 +713,41 @@
   </div>
 </div>
 
+<!-- ============ MODAL: CERTIFICADO E DOMINIO ============ -->
+<div class="modal hidden" id="mCert">
+  <div class="box">
+    <h2>Certificado e domínio</h2>
+    <div class="muted">Com um certificado do domínio, emitido pela autoridade do AD ou comprado, o navegador para de mostrar “Não seguro”. O Scry passa a usar o certificado na hora, sem reiniciar.</div>
+    <div class="hint" id="cAtual" style="word-break:normal"></div>
+    <label for="cDom">Domínio (endereço do Scry)</label>
+    <input id="cDom" placeholder="scry.suaempresa.com" autocomplete="off" spellcheck="false">
+    <div class="hint" id="cDomHint" style="word-break:normal"></div>
+    <label>Formato do certificado</label>
+    <label class="chk"><input type="radio" name="cFmt" value="pfx" checked> Arquivo .pfx / .p12 (certificado e chave juntos, com senha)</label>
+    <label class="chk"><input type="radio" name="cFmt" value="pem"> Certificado + chave privada separados (.crt / .cer / .pem e .key)</label>
+    <div id="cPfxBox">
+      <label for="cPfx">Arquivo .pfx</label>
+      <input id="cPfx" type="file" accept=".pfx,.p12">
+      <label for="cPfxPwd">Senha do .pfx</label>
+      <input id="cPfxPwd" type="password" autocomplete="new-password">
+    </div>
+    <div id="cPemBox" class="hidden">
+      <label for="cCrt">Certificado (.crt, .cer ou .pem)</label>
+      <input id="cCrt" type="file" accept=".crt,.cer,.pem,.der">
+      <label for="cKey">Chave privada (.key ou .pem, sem senha)</label>
+      <input id="cKey" type="file" accept=".key,.pem">
+      <label for="cChain">Cadeia / intermediários (opcional)</label>
+      <input id="cChain" type="file" accept=".crt,.cer,.pem,.p7b">
+    </div>
+    <div class="hint" style="word-break:normal">O certificado precisa cobrir o domínio (nome exato ou curinga, ex.: *.suaempresa.com). A senha e a chave não ficam guardadas pelo Scry: vão direto para o repositório de certificados do Windows.</div>
+    <div class="hint" id="cRes" style="word-break:normal"></div>
+    <div class="foot">
+      <button data-close>Fechar</button>
+      <button class="primary" id="cSave">Instalar certificado</button>
+    </div>
+  </div>
+</div>
+
 <!-- ============ MODAL: LOGINS DE SITES ============ -->
 <div class="modal hidden" id="mSites">
   <div class="box wide">
@@ -963,6 +999,7 @@ async function startApp() {
   $("btnUsers").classList.toggle("hidden", !can("admin"));
   $("btnGraf").classList.toggle("hidden", !can("admin"));
   $("btnSites").classList.toggle("hidden", !can("admin"));
+  $("btnCert").classList.toggle("hidden", !can("admin"));
   $("btnAudit").classList.toggle("hidden", !can("admin"));
   document.querySelectorAll(".adm-only").forEach(x => x.classList.toggle("hidden", !can("admin")));
   setSelMode(false);
@@ -2206,6 +2243,69 @@ $("gSave").onclick = async () => {
 $("gDel").onclick = async () => {
   if (!confirm("Remover o login do Grafana? Os painéis que pedirem login vão ficar na tela de login.")) return;
   try { const r = await api("DELETE", "/api/grafana"); toast(r.msg); closeModal("mGraf"); } catch (e) { toast(e.message, true); }
+};
+
+// ---------------------------------------------------------------- certificado HTTPS e dominio (admin)
+const fmtDia = (s) => s ? new Date(s).toLocaleDateString("pt-BR") : "?";
+function showCertAtual(r) {
+  const a = r.atual, box = $("cAtual");
+  box.textContent = ""; box.style.color = "";
+  if (!a) { box.textContent = "Não consegui ler o certificado em uso agora."; return; }
+  const tipo = a.autoassinado ? "autoassinado (o navegador avisa “Não seguro”)" : `emitido por ${a.emissor}`;
+  box.append(el("b", { text: "Em uso: " }), `${a.assunto}, ${tipo}, válido até ${fmtDia(a.validoAte)}` + (a.dias < 30 ? ` (vence em ${a.dias} dias)` : "") + ".",
+    el("br"), `Vale para: ${(a.nomes || []).join(", ") || "?"}.`);
+  if (r.endereco) box.append(el("br"), `Endereço oficial: ${r.endereco}` + (r.atualizado ? ` (trocado por ${r.por || "?"} em ${new Date(r.atualizado).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })})` : "") + ".");
+  if (a.autoassinado || a.dias < 30) box.style.color = "#ffcf70";
+}
+const certFmt = () => (document.querySelector('input[name="cFmt"]:checked') || {}).value || "pfx";
+document.querySelectorAll('input[name="cFmt"]').forEach(x => x.onchange = () => {
+  $("cPfxBox").classList.toggle("hidden", certFmt() !== "pfx");
+  $("cPemBox").classList.toggle("hidden", certFmt() !== "pem");
+});
+$("btnCert").onclick = async () => {
+  try {
+    const r = await api("GET", "/api/certificado");
+    showCertAtual(r);
+    $("cDom").value = r.dominio || "";
+    const h = location.hostname;
+    $("cDomHint").textContent = `Crie antes, no DNS, o nome apontando para este servidor${/^[\d.]+$/.test(h) ? ` (${h})` : ""}. Em branco, usa o nome do certificado.`;
+    ["cPfx", "cPfxPwd", "cCrt", "cKey", "cChain"].forEach(id => $(id).value = "");
+    $("cRes").textContent = ""; $("cRes").style.color = "";
+    openModal("mCert"); $("cDom").focus();
+  } catch (e) { toast(e.message, true); }
+};
+const fileB64 = (f) => new Promise((ok, err) => {
+  if (!f) return ok("");
+  if (f.size > 1024 * 1024) return err(new Error(`${f.name} é grande demais para um certificado.`));
+  const r = new FileReader();
+  r.onload = () => ok(String(r.result).split(",")[1] || "");
+  r.onerror = () => err(new Error("Não consegui ler " + f.name));
+  r.readAsDataURL(f);
+});
+$("cSave").onclick = async () => {
+  const res = $("cRes"), btn = $("cSave");
+  res.style.color = "";
+  try {
+    const body = { dominio: $("cDom").value.trim(), formato: certFmt() };
+    if (body.formato === "pfx") {
+      if (!$("cPfx").files[0]) throw new Error("Escolha o arquivo .pfx.");
+      body.pfx = await fileB64($("cPfx").files[0]); body.senha = $("cPfxPwd").value;
+    } else {
+      if (!$("cCrt").files[0] || !$("cKey").files[0]) throw new Error("Escolha o certificado e a chave privada.");
+      body.cert = await fileB64($("cCrt").files[0]); body.chave = await fileB64($("cKey").files[0]);
+      body.cadeia = await fileB64($("cChain").files[0]);
+    }
+    res.textContent = "Instalando…"; btn.disabled = true;
+    const r = await api("POST", "/api/certificado", body);
+    $("cPfxPwd").value = "";
+    showCertAtual(r);
+    res.textContent = "";
+    res.append("✓ " + r.msg + " ", el("a", { href: r.endereco + location.pathname, text: "Abrir pelo novo endereço" }));
+    if (r.aviso) res.append(el("br"), "⚠ " + r.aviso);
+    res.style.color = r.aviso ? "#ffcf70" : "var(--ok)";
+    toast("Certificado instalado.");
+  } catch (e) { res.textContent = "✗ " + e.message; res.style.color = "#ff9b9e"; }
+  finally { btn.disabled = false; }
 };
 
 // ---------------------------------------------------------------- logins de sites (admin)

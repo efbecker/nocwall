@@ -55,7 +55,8 @@ Forma manual:
 
 **Certificado:**
 - Sem parâmetros, o instalador gera um certificado autoassinado para `scry.armazem.cloud`. O navegador avisa até o certificado ser confiado.
-- Para usar um certificado confiável (por exemplo, o curinga `*.armazem.cloud`), rode de novo com `-PfxPath C:\caminho\cert.pfx`. Ele pede a senha do PFX.
+- Para usar um certificado confiável, o mais simples é pela tela: **Conta › Certificado e domínio** (só admin). Informe o domínio e envie o `.pfx` com a senha, ou o certificado + a chave privada em PEM (`.crt`/`.cer`/`.pem` + `.key` sem senha, e a cadeia se vier separada). O Scry confere se o certificado cobre o domínio, se é de servidor e se não venceu, importa no Windows (repositório da máquina; intermediários em *Autoridades Intermediárias*, raízes não) e passa a usá-lo na hora nas portas HTTPS, sem reiniciar. Se o Windows recusar, o anterior continua. O domínio vira o endereço oficial (destino dos redirecionamentos de http e da porta antiga) e fica gravado em `Manager\https.json`. O certificado anterior fica no Windows com o nome *NOC Manager (anterior)*.
+- Também dá para rodar de novo o instalador com `-PfxPath C:\caminho\cert.pfx` (pede a senha do PFX). Rodando o instalador sem `-HostName`, ele usa o domínio salvo pela tela.
 
 **Só rede interna:** `-AllowFrom` (padrão `10.0.0.0/8,172.16.0.0/12,192.168.0.0/16`) vale no firewall do Windows e também dentro do próprio Scry. Assim, qualquer IP fora dessas redes recebe 403, mesmo com o firewall desligado.
 
@@ -195,7 +196,7 @@ O template está no repositório em `zabbix/scry_template.yaml` (Zabbix 7.0). Ve
 | Sintoma | Verificar |
 |---|---|
 | Página lenta ou caiu | Veja `C:\NOC\Manager\diag.log`: registra requisições lentas, travadas e reinícios por memória. |
-| Navegador avisa sobre o certificado | O certificado é autoassinado. Instale um confiável com `Install-NocManager.ps1 -PfxPath`. |
+| Navegador avisa sobre o certificado | O certificado é autoassinado. Instale um confiável em **Conta › Certificado e domínio** (ou `Install-NocManager.ps1 -PfxPath`). Acessando pelo IP, o aviso continua: use o domínio. |
 | "Acesso permitido somente pela rede interna" | O IP de origem está fora de `-AllowFrom`. Inclua a rede no instalador, se ela for interna. |
 | Página não abre | `Get-ScheduledTask NOC-Manager` deve estar em *Running*. Teste rodando manualmente: `powershell -ExecutionPolicy Bypass -File C:\NOC\Manager\NocManager.ps1` |
 | Parede apagada | Veja se há a faixa vermelha de **pausa** no topo da página e clique em **Religar**. |

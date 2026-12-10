@@ -1607,9 +1607,9 @@ function Send-Json($Ctx, [int]$Status, $Obj) {
   Send-Bytes $Ctx $Status ([Text.Encoding]::UTF8.GetBytes($json)) 'application/json; charset=utf-8'
 }
 
-function Read-Body($Ctx) {
+function Read-Body($Ctx, [int]$MaxBytes = 65536) {
   $req = $Ctx.Request
-  if ($req.ContentLength64 -gt 65536) { throw "Corpo da requisicao grande demais." }
+  if ($req.ContentLength64 -gt $MaxBytes) { throw "Corpo da requisicao grande demais." }
   $sr = New-Object IO.StreamReader($req.InputStream, [Text.Encoding]::UTF8)
   $text = $sr.ReadToEnd()
   if (-not $text) { return [pscustomobject]@{} }
@@ -1922,6 +1922,233 @@ function Test-SiteInput($b) {
   foreach ($k in 'campoUsuario', 'campoSenha', 'botao') { if (([string]$b.$k).Length -gt 300) { return "Campo '$k' longo demais (ate 300 caracteres)." } }
   return $null
 }
+
+# ---------------------------------------------------------------- certificado HTTPS e dominio
+# C:\NOC\Manager\https.json = { dominio; thumbprint; assunto; vence; atualizado; por }
+# O admin envia, pela tela, o certificado do dominio: um .pfx (com a senha) ou o certificado + a chave
+# privada em PEM (e a cadeia, se vier separada). O Scry importa em LocalMachine\My (chave da maquina),
+# poe os intermediarios em 'Autoridades Intermediarias' (raizes NAO entram na confianca do PC) e troca a
+# associacao do http.sys nas portas HTTPS na hora, sem reiniciar. Se o netsh recusar, volta a anterior.
+# O dominio passa a ser o endereco oficial (destino dos redirecionamentos), tambem depois de reiniciar.
+$HttpsFile = Join-Path $ManagerDir 'https.json'
+$SslAppId  = '{6f6b0c9e-4e2a-4c1b-9a77-0c4e1a5d2b11}'      # o mesmo do Install-NocManager.ps1
+$X509 = 'Security.Cryptography.X509Certificates'
+
+function Get-HttpsConfig { try { return (Read-JsonFile $HttpsFile) } catch { return $null } }
+function Get-OfficialUrl([string]$Dominio) { return "https://$Dominio" + $(if ($MainPort -ne 443) { ":$MainPort" } else { '' }) }
+
+# portas HTTPS do Scry: a principal e as extras (ex.: 8443 antiga, que so redireciona)
+function Get-SslPorts {
+  $p = @($MainPort)
+  foreach ($x in @($ExtraPrefixes -split ',' | ForEach-Object { $_.Trim() })) {
+    if ($x -match '^https://[^/:]+:(\d+)') { $p += [int]$Matches[1] } elseif ($x -match '^https://') { $p += 443 }
+  }
+  return @($p | Select-Object -Unique)
+}
+function Get-SslThumb([int]$Port) {
+  $out = (& netsh.exe http show sslcert ipport="0.0.0.0:$Port" 2>&1 | Out-String)
+  if ($LASTEXITCODE -eq 0 -and $out -match '\b([0-9a-fA-F]{40})\b') { return $Matches[1].ToUpper() }
+  return $null
+}
+function Set-SslThumb([int]$Port, [string]$Thumb) {
+  & netsh.exe http delete sslcert ipport="0.0.0.0:$Port" 2>&1 | Out-Null
+  $out = & netsh.exe http add sslcert ipport="0.0.0.0:$Port" certhash=$Thumb appid=$SslAppId 2>&1
+  if ($LASTEXITCODE -ne 0) { throw "o Windows (netsh) recusou o certificado na porta ${Port}: $((($out | Out-String) -replace '\s+', ' ').Trim())" }
+}
+
+# ---- DER minimo (nomes do certificado e conversao de chaves PEM para PKCS#8)
+function Read-DerItem([byte[]]$B, [int]$Pos) {
+  if ($Pos + 2 -gt $B.Length) { throw 'DER truncado' }
+  $l = [int]$B[$Pos + 1]; $h = 2
+  if ($l -ge 128) {
+    $n = $l - 128; if ($n -lt 1 -or $n -gt 3) { throw 'DER invalido' }
+    $l = 0; for ($i = 0; $i -lt $n; $i++) { $l = $l * 256 + $B[$Pos + 2 + $i] }; $h += $n
+  }
+  if ($Pos + $h + $l -gt $B.Length) { throw 'DER truncado' }
+  return [pscustomobject]@{ tag = [int]$B[$Pos]; pos = $Pos; ini = $Pos + $h; len = $l; fim = $Pos + $h + $l }
+}
+function Get-DerChildren([byte[]]$B, $It) {
+  $r = @(); $p = $It.ini
+  while ($p -lt $It.fim) { $c = Read-DerItem $B $p; $r += $c; $p = $c.fim }
+  return $r
+}
+function Get-DerBytes([byte[]]$B, [int]$Ini, [int]$Len) { $v = New-Object byte[] $Len; [Array]::Copy($B, $Ini, $v, 0, $Len); return ,$v }
+function Join-Bytes { $r = New-Object Collections.Generic.List[byte]; foreach ($a in $args) { if ($a) { $r.AddRange([byte[]]$a) } }; return ,$r.ToArray() }
+function New-Der([int]$Tag, [byte[]]$Body) {
+  $n = $Body.Length; $len = New-Object Collections.Generic.List[byte]
+  if ($n -lt 128) { $len.Add([byte]$n) }
+  else { while ($n -gt 0) { $len.Insert(0, [byte]($n -band 255)); $n = $n -shr 8 }; $len.Insert(0, [byte](128 + $len.Count)) }
+  return ,(Join-Bytes ([byte[]]@($Tag)) $len.ToArray() $Body)
+}
+
+# nomes DNS do certificado (extensao SAN); os navegadores ignoram o CN
+function Get-CertDnsNames($C) {
+  $ext = @($C.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.17' })[0]
+  if (-not $ext) { return @() }
+  $b = [byte[]]$ext.RawData
+  return @(Get-DerChildren $b (Read-DerItem $b 0) | Where-Object { $_.tag -eq 0x82 } |
+    ForEach-Object { [Text.Encoding]::ASCII.GetString($b, $_.ini, $_.len).ToLower() })
+}
+function Test-NameCovered($Nomes, [string]$Name) {
+  foreach ($d in @($Nomes)) {
+    if ($d -eq $Name) { return $true }
+    if ($d.StartsWith('*.') -and $Name.EndsWith($d.Substring(1)) -and $Name.Split('.').Count -eq $d.Split('.').Count) { return $true }
+  }
+  return $false
+}
+function Get-CertCN([string]$Dn) { if ($Dn -match '(?:^|,\s*)CN=("[^"]*"|[^,]*)') { return $Matches[1].Trim('"') }; return ($Dn -replace ',.*$', '') }
+function Get-CertInfo($C) {
+  return [ordered]@{
+    assunto = (Get-CertCN $C.Subject); emissor = (Get-CertCN $C.Issuer); nomes = @(Get-CertDnsNames $C)
+    validoDe = $C.NotBefore.ToString('s'); validoAte = $C.NotAfter.ToString('s')
+    dias = [int][math]::Floor(($C.NotAfter - (Get-Date)).TotalDays)
+    autoassinado = ($C.Subject -eq $C.Issuer); thumbprint = $C.Thumbprint
+  }
+}
+
+function Get-PemBlocks([string]$Text) {
+  foreach ($m in [regex]::Matches($Text, '-----BEGIN ([A-Z0-9 ]+)-----([\s\S]*?)-----END \1-----')) {
+    $body = $m.Groups[2].Value
+    $b64 = ((@($body -split "`n") | Where-Object { $_ -notmatch ':' }) -join '') -replace '\s', ''
+    [pscustomobject]@{ tipo = $m.Groups[1].Value; der = [Convert]::FromBase64String($b64); cifrada = ($body -match 'Proc-Type:\s*4,ENCRYPTED') }
+  }
+}
+# certificados de um arquivo: PEM (um ou varios), DER (.cer/.crt) ou PKCS#7 (.p7b)
+function Get-CertsFromBytes([byte[]]$B) {
+  $txt = [Text.Encoding]::ASCII.GetString($B)
+  if ($txt -match '-----BEGIN') {
+    return @(Get-PemBlocks $txt | Where-Object { $_.tipo -match '^(X509 |TRUSTED )?CERTIFICATE$' } | ForEach-Object { New-Object "$X509.X509Certificate2" (,[byte[]]$_.der) })
+  }
+  $col = New-Object "$X509.X509Certificate2Collection"
+  $col.Import($B)
+  return @($col)
+}
+# chave privada PEM sem senha -> PKCS#8 (PRIVATE KEY, RSA PRIVATE KEY ou EC PRIVATE KEY)
+function ConvertTo-Pkcs8([byte[]]$B) {
+  $txt = [Text.Encoding]::ASCII.GetString($B)
+  $k = @(Get-PemBlocks $txt | Where-Object { $_.tipo -match 'PRIVATE KEY$' })[0]
+  if (-not $k) { throw 'O arquivo da chave nao tem uma chave privada em PEM (-----BEGIN PRIVATE KEY-----).' }
+  if ($k.tipo -eq 'ENCRYPTED PRIVATE KEY' -or $k.cifrada) { throw 'A chave privada esta protegida por senha. Envie um .pfx, ou tire a senha da chave (openssl pkey -in chave.key -out chave-aberta.key).' }
+  $d = [byte[]]$k.der
+  switch ($k.tipo) {
+    'PRIVATE KEY' { return ,$d }
+    'RSA PRIVATE KEY' {
+      $alg = New-Der 0x30 ([byte[]](0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01, 0x05, 0x00))
+      return ,(New-Der 0x30 (Join-Bytes ([byte[]](0x02, 0x01, 0x00)) $alg (New-Der 0x04 $d)))
+    }
+    'EC PRIVATE KEY' {
+      # SEC1: SEQUENCE { versao, chave, [0] curva, [1] publica } -> a curva vai para o AlgorithmIdentifier
+      $kids = @(Get-DerChildren $d (Read-DerItem $d 0))
+      $p0 = @($kids | Where-Object { $_.tag -eq 0xA0 })[0]
+      if (-not $p0) { throw 'A chave EC nao diz qual e a curva. Envie um .pfx.' }
+      $curva = Get-DerBytes $d $p0.ini $p0.len
+      $corpo = New-Object Collections.Generic.List[byte]
+      foreach ($c in $kids) { if ($c.tag -ne 0xA0) { $corpo.AddRange((Get-DerBytes $d $c.pos ($c.fim - $c.pos))) } }
+      $sec1 = New-Der 0x30 $corpo.ToArray()
+      $alg = New-Der 0x30 (Join-Bytes ([byte[]](0x06, 0x07, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01)) $curva)
+      return ,(New-Der 0x30 (Join-Bytes ([byte[]](0x02, 0x01, 0x00)) $alg (New-Der 0x04 $sec1)))
+    }
+    default { throw "Tipo de chave nao suportado: $($k.tipo). Envie um .pfx." }
+  }
+}
+# certificado + chave (PEM) -> PFX temporario (protegido por $Senha) com o certificado que combina com a chave
+function New-PfxFromPem($Certs, [byte[]]$KeyBytes, [string]$Senha) {
+  $p8 = ConvertTo-Pkcs8 $KeyBytes
+  try { $key = [Security.Cryptography.CngKey]::Import($p8, [Security.Cryptography.CngKeyBlobFormat]::Pkcs8PrivateBlob) }
+  catch { throw "Nao consegui ler a chave privada: $($_.Exception.InnerException.Message)$($_.Exception.Message)" }
+  try {
+    # a chave e temporaria (so na memoria): precisa poder ser exportada para virar PFX
+    try { $key.SetProperty((New-Object Security.Cryptography.CngProperty('Export Policy', [BitConverter]::GetBytes([int]3), [Security.Cryptography.CngPropertyOptions]::None))) } catch {}
+    $rsa = $key.AlgorithmGroup -eq [Security.Cryptography.CngAlgorithmGroup]::Rsa
+    $ext = if ($rsa) { "$X509.RSACertificateExtensions" -as [type] } else { "$X509.ECDsaCertificateExtensions" -as [type] }
+    if (-not $ext -or -not $ext.GetMethod('CopyWithPrivateKey')) { throw 'Este Windows tem um .NET antigo (precisa do 4.7.2 ou mais novo) para juntar certificado e chave. Envie um .pfx.' }
+    $alg = if ($rsa) { New-Object Security.Cryptography.RSACng($key) } else { New-Object Security.Cryptography.ECDsaCng($key) }
+    foreach ($c in @($Certs)) {
+      $w = $null
+      try { $w = $ext::CopyWithPrivateKey($c, $alg) } catch { continue }     # chave nao combina com este certificado
+      return [pscustomobject]@{ pfx = $w.Export([Security.Cryptography.X509Certificates.X509ContentType]::Pkcs12, $Senha); folha = $c.Thumbprint }
+    }
+    throw 'A chave privada nao combina com nenhum certificado enviado.'
+  } finally { $key.Dispose() }
+}
+
+# Valida, importa e associa nas portas HTTPS. $Extras = cadeia enviada a parte.
+function Install-ScryCert([byte[]]$Pfx, [string]$Senha, $Extras, [string]$Dominio, [string]$Folha, [string]$Who, [string]$Ip) {
+  $F = [Security.Cryptography.X509Certificates.X509KeyStorageFlags]
+  $tmp = New-Object "$X509.X509Certificate2Collection"
+  try {
+    # 1) le sem guardar a chave, so para conferir
+    try { $tmp.Import($Pfx, $Senha, $F::DefaultKeySet) }
+    catch { throw "Nao consegui abrir o PFX: senha errada ou arquivo invalido ($($_.Exception.Message.Trim()))." }
+    $leaf = @($tmp | Where-Object { $_.HasPrivateKey -and (-not $Folha -or $_.Thumbprint -eq $Folha) })[0]
+    if (-not $leaf) { throw 'O PFX nao tem a chave privada do certificado.' }
+    $now = Get-Date
+    if ($leaf.NotAfter -le $now) { throw "O certificado venceu em $($leaf.NotAfter.ToString('dd/MM/yyyy'))." }
+    if ($leaf.NotBefore -gt $now.AddMinutes(5)) { throw "O certificado so vale a partir de $($leaf.NotBefore.ToString('dd/MM/yyyy HH:mm'))." }
+    $nomes = @(Get-CertDnsNames $leaf)
+    if (-not $nomes.Count) { throw 'O certificado nao tem nomes DNS (SAN); os navegadores recusam certificado so com CN.' }
+    if (-not $Dominio) {
+      $cand = @($nomes | Where-Object { -not $_.StartsWith('*.') })
+      if ($cand.Count -ne 1) { throw "Informe o dominio. O certificado vale para: $($nomes -join ', ')." }
+      $Dominio = $cand[0]
+    }
+    if (-not (Test-NameCovered $nomes $Dominio)) { throw "O certificado nao cobre $Dominio. Ele vale para: $($nomes -join ', ')." }
+    $eku = @($leaf.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.37' })[0]
+    if ($eku) {
+      $usos = @((New-Object "$X509.X509EnhancedKeyUsageExtension"($eku, $eku.Critical)).EnhancedKeyUsages | ForEach-Object { $_.Value })
+      if ($usos -notcontains '1.3.6.1.5.5.7.3.1') { throw 'Este certificado nao e de servidor (falta o uso "Autenticacao do Servidor"). Peca um certificado de servidor web.' }
+    }
+    $cadeia = @(@($tmp | Where-Object { $_.Thumbprint -ne $leaf.Thumbprint }) + @($Extras | Where-Object { $_ -and $_.Thumbprint -ne $leaf.Thumbprint }))
+    $aviso = $null
+    if ($leaf.Subject -eq $leaf.Issuer) { $aviso = 'Este certificado e autoassinado: o navegador continua avisando.' }
+    else {
+      $ch = New-Object "$X509.X509Chain"
+      $ch.ChainPolicy.RevocationMode = 'NoCheck'
+      foreach ($x in $cadeia) { [void]$ch.ChainPolicy.ExtraStore.Add($x) }
+      if (-not $ch.Build($leaf)) {
+        $st = (@($ch.ChainStatus | ForEach-Object { $_.Status.ToString() }) | Select-Object -Unique) -join ', '
+        $aviso = "Este PC nao conseguiu montar a cadeia ate uma autoridade confiavel ($st). Se a autoridade e a do AD, os PCs do dominio normalmente ja confiam nela; se for comercial, envie tambem a cadeia (intermediarios)."
+      }
+    }
+
+    # 2) importa de verdade: chave na maquina, persistida
+    $col = New-Object "$X509.X509Certificate2Collection"
+    $col.Import($Pfx, $Senha, ($F::MachineKeySet -bor $F::PersistKeySet))
+    $real = @($col | Where-Object { $_.HasPrivateKey -and $_.Thumbprint -eq $leaf.Thumbprint })[0]
+    $real.FriendlyName = 'NOC Manager'
+    $my = New-Object "$X509.X509Store"('My', 'LocalMachine'); $my.Open('ReadWrite')
+    try { $my.Add($real) } finally { $my.Close() }
+    $ca = New-Object "$X509.X509Store"('CA', 'LocalMachine'); $ca.Open('ReadWrite')
+    try { foreach ($x in $cadeia) { if ($x.Subject -ne $x.Issuer) { $ca.Add($x) } } } finally { $ca.Close() }
+    $thumb = $leaf.Thumbprint.ToUpper()
+    if (-not (Get-Item -LiteralPath "Cert:\LocalMachine\My\$thumb" -ErrorAction SilentlyContinue).HasPrivateKey) { throw 'O certificado entrou no Windows sem a chave privada.' }
+
+    # 3) troca nas portas; se alguma falhar, todas voltam para o anterior
+    $ports = @(Get-SslPorts); $old = @{}
+    foreach ($p in $ports) { $old[$p] = Get-SslThumb $p }
+    try { foreach ($p in $ports) { Set-SslThumb $p $thumb } }
+    catch {
+      foreach ($p in $ports) { if ($old[$p]) { try { Set-SslThumb $p $old[$p] } catch {} } }
+      throw "Nao consegui usar o certificado: $($_.Exception.Message). O anterior foi mantido."
+    }
+    # o anterior fica no Windows (para voltar, se precisar), mas deixa de ser o 'NOC Manager'
+    Get-ChildItem Cert:\LocalMachine\My | Where-Object { $_.FriendlyName -eq 'NOC Manager' -and $_.Thumbprint -ne $thumb } |
+      ForEach-Object { $_.FriendlyName = 'NOC Manager (anterior)' }
+
+    $info = Get-CertInfo $real
+    Write-JsonFile $HttpsFile ([pscustomobject]@{ dominio = $Dominio; thumbprint = $thumb; assunto = $info.assunto; vence = $real.NotAfter.ToString('yyyy-MM-dd'); atualizado = (Get-Date -Format s); por = $Who })
+    $script:PublicUrl = Get-OfficialUrl $Dominio
+    $Cache['cert'] = [pscustomobject]@{ dias = $info.dias; vence = $real.NotAfter.ToString('yyyy-MM-dd'); assunto = $info.assunto }
+    Write-Audit $Who $Ip 'CERTIFICADO_ALTERADO' "dominio=$Dominio assunto=$($info.assunto) emissor=$($info.emissor) vence=$($real.NotAfter.ToString('yyyy-MM-dd')) thumb=$thumb anterior=$($old[$MainPort])"
+    return [ordered]@{ ok = $true; dominio = $Dominio; endereco = $script:PublicUrl; atual = $info; aviso = $aviso
+      msg = "Certificado instalado. Acesse por $($script:PublicUrl)." }
+  } finally {
+    foreach ($x in $tmp) { try { $x.Reset() } catch {} }
+  }
+}
+
+# dominio salvo pela tela vale como endereco oficial (sobrepoe o -PublicUrl da tarefa agendada)
+try { $h0 = Get-HttpsConfig; if ($h0 -and $h0.dominio) { $PublicUrl = Get-OfficialUrl ([string]$h0.dominio) } } catch {}
 
 # ---------------------------------------------------------------- assistente de configuracao
 $SetupTokens = @{}   # token -> validade (depois de informar o codigo)
@@ -2387,6 +2614,51 @@ function Invoke-Route($Ctx) {
         Start-WallWatchdog          # a parede refaz o login nos paineis que estiverem na tela de login
         Send-Json $Ctx 200 @{ ok = $true; msg = 'Login do Grafana salvo. Os paineis na tela de login entram em ate 1 minuto.' }; return
       }
+    }
+  }
+
+  # ---- certificado HTTPS e dominio do Scry (so admin)
+  if ($path -eq '/api/certificado') {
+    if (-not (Test-Role $s 'admin')) { Send-Json $Ctx 403 @{ erro = 'Somente administradores.' }; return }
+    if ($method -eq 'GET') {
+      $h = Get-HttpsConfig; $t = Get-SslThumb $MainPort; $c = $null
+      if ($t) { $c = Get-Item -LiteralPath "Cert:\LocalMachine\My\$t" -ErrorAction SilentlyContinue }
+      Send-Json $Ctx 200 ([ordered]@{
+        dominio = $(if ($h) { [string]$h.dominio } else { $null }); endereco = $PublicUrl; porta = $MainPort; portas = @(Get-SslPorts)
+        atual = $(if ($c) { Get-CertInfo $c } else { $null }); atualizado = $(if ($h) { $h.atualizado } else { $null }); por = $(if ($h) { $h.por } else { $null })
+      }); return
+    }
+    if ($method -eq 'POST') {
+      $b = Read-Body $Ctx 4194304
+      $dom = (([string]$b.dominio).Trim().ToLower() -replace '^https?://', '') -replace '[/:].*$', ''
+      $tmpIp = $null
+      if ($dom -and [Net.IPAddress]::TryParse($dom, [ref]$tmpIp)) { Send-Json $Ctx 400 @{ erro = 'Informe um nome (DNS), nao o IP. Ex.: scry.suaempresa.com' }; return }
+      if ($dom -and $dom -notmatch '^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$') { Send-Json $Ctx 400 @{ erro = 'Dominio invalido. Ex.: scry.suaempresa.com' }; return }
+      try {
+        $bin = { param($v) if ([string]$v) { , [Convert]::FromBase64String([string]$v) } else { $null } }
+        $extras = @(); $folha = $null
+        if ([string]$b.formato -eq 'pem') {
+          $cb = & $bin $b.cert; $kb = & $bin $b.chave
+          if (-not $cb -or -not $kb) { Send-Json $Ctx 400 @{ erro = 'Envie o arquivo do certificado e o da chave privada.' }; return }
+          $certs = @(Get-CertsFromBytes $cb)
+          if (-not $certs.Count) { Send-Json $Ctx 400 @{ erro = 'Nao achei nenhum certificado no arquivo do certificado.' }; return }
+          $cd = & $bin $b.cadeia
+          if ($cd) { $extras = @(Get-CertsFromBytes $cd) }
+          $senha = [guid]::NewGuid().ToString('N')
+          $r = New-PfxFromPem $certs $kb $senha
+          $pfx = $r.pfx; $folha = $r.folha
+          $extras = @(@($certs | Where-Object { $_.Thumbprint -ne $folha }) + $extras)
+        } else {
+          $pfx = & $bin $b.pfx
+          if (-not $pfx) { Send-Json $Ctx 400 @{ erro = 'Envie o arquivo .pfx.' }; return }
+          $senha = [string]$b.senha
+        }
+        $res = Install-ScryCert $pfx $senha $extras $dom $folha $who $ip
+      } catch {
+        Write-Audit $who $ip 'CERTIFICADO_RECUSADO' "dominio=$dom motivo=$($_.Exception.Message)"
+        Send-Json $Ctx 400 @{ erro = $_.Exception.Message }; return
+      }
+      Send-Json $Ctx 200 $res; return
     }
   }
 
