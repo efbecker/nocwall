@@ -70,6 +70,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # "release not found" sai no stderr do gh; com o padrao Stop do Actions isso derrubaria o passo.
+          $ErrorActionPreference = 'Continue'
           $v = [regex]::Match((Get-Content NOC\Manager\NocManager.ps1 -Raw), "\`$Version\s*=\s*'([^']+)'").Groups[1].Value
           $zip = Get-ChildItem dist\Scry-v*.zip | Select-Object -First 1
           foreach ($tag in @("v$v", "$v")) {
