@@ -8,6 +8,13 @@
 # Registro da ultima execucao (a tarefa roda escondida a cada 5 min)
 try { Start-Transcript -Path 'C:\NOC\start-wall.log' -Force | Out-Null } catch {}
 
+# Uma rodada por vez. Duas rodadas juntas abriam o Chrome do mesmo painel duas vezes: 2 janelas no mesmo
+# perfil, uma fora do lugar (barra de titulo a mostra) e a medicao da barra falhando nas seguintes.
+$WallMutex = New-Object Threading.Mutex($false, 'Global\ScryStartWall')
+$TemMutex = $false
+try { $TemMutex = $WallMutex.WaitOne([TimeSpan]::FromMinutes(3)) } catch [Threading.AbandonedMutexException] { $TemMutex = $true }
+if (-not $TemMutex) { Write-Warning 'Outra rodada do Start-Wall ainda em curso - saindo sem mexer na parede'; return }
+
 Add-Type @"
 using System; using System.Text; using System.Runtime.InteropServices;
 public class W3 {
@@ -320,6 +327,7 @@ function Get-Insets($hwnd) {
 # Barra de titulo que o Chrome desenha DENTRO da area cliente (nao aparece nas bordas do Windows).
 # Mede pela diferenca: altura da area cliente - altura real da pagina (innerHeight x zoom).
 function Get-CaptionHeight($hwnd, $port) {
+  $script:CapFalhou = $false
   for ($k = 0; $k -lt 20; $k++) {
     try {
       $page = Invoke-RestMethod "http://127.0.0.1:$port/json" -TimeoutSec 3 |
@@ -335,11 +343,40 @@ function Get-CaptionHeight($hwnd, $port) {
     Start-Sleep -Milliseconds 500
   }
   Write-Warning "    nao consegui medir a barra de titulo; seguindo sem compensar"
+  $script:CapFalhou = $true
   return 0
 }
 
 # Mosaico de 2+ linhas: a janela (area + barra de 31 px do Chrome) fica mais alta que a area de trabalho,
 # e o Windows a limitaria (WM_GETMINMAXINFO) - o rodape perdia ~19 px. SWP_NOSENDCHANGING pula essa trava.
+# Mais de uma pagina no Chrome do painel (aberto 2x, ou sessao restaurada apos fechamento forcado):
+# fica so a visivel. Devolve quantas foram fechadas.
+function Close-ExtraPages($port) {
+  try { $l = @(Invoke-RestMethod "http://127.0.0.1:$port/json" -TimeoutSec 3 | ForEach-Object { $_ } | Where-Object { $_.type -in 'page', 'app' }) } catch { return 0 }
+  if ($l.Count -le 1) { return 0 }
+  $manter = $null
+  foreach ($x in $l) { if ((Invoke-CDP $x.webSocketDebuggerUrl 'document.visibilityState') -match '"value":"visible"') { $manter = $x; break } }
+  if (-not $manter) { $manter = $l[0] }
+  $n = 0
+  foreach ($x in $l) {
+    if ($x.id -ne $manter.id) { try { Invoke-RestMethod "http://127.0.0.1:$port/json/close/$($x.id)" -TimeoutSec 3 | Out-Null; $n++ } catch {} }
+  }
+  if ($n) { Start-Sleep -Milliseconds 800 }
+  return $n
+}
+
+# Marca o perfil como fechado normalmente: apos um Stop-Process o Chrome restauraria a janela anterior
+# junto com a nova (2 paginas).
+function Set-CleanExit($prof) {
+  $f = Join-Path $prof 'Default\Preferences'
+  if (-not (Test-Path $f)) { return }
+  try {
+    $t = [IO.File]::ReadAllText($f)
+    $t2 = ($t -replace '"exit_type"\s*:\s*"[^"]*"', '"exit_type":"Normal"') -replace '"exited_cleanly"\s*:\s*false', '"exited_cleanly":true'
+    if ($t2 -ne $t) { [IO.File]::WriteAllText($f, $t2, (New-Object Text.UTF8Encoding $false)) }
+  } catch {}
+}
+
 function Set-Panel($hwnd, $t, $cap, [int]$W, [int]$H) {
   [W3]::SetWindowRgn($hwnd, [IntPtr]::Zero, $true) | Out-Null    # tira recorte anterior antes de medir
   $i = Get-Insets $hwnd
@@ -354,6 +391,7 @@ function Set-Panel($hwnd, $t, $cap, [int]$W, [int]$H) {
   [W3]::SetWindowRgn($hwnd, $rgn, $true) | Out-Null                # o Windows passa a ser dono do rgn
 }
 
+$Refazer = @()      # paineis em que a barra de titulo nao pode ser medida nesta passada
 foreach ($p in $paineis) {
   $prof = "C:\NOC\profiles\painel$($p.N)"
   $port = 9300 + $p.N      # porta de depuracao local (so 127.0.0.1)
@@ -421,6 +459,7 @@ foreach ($p in $paineis) {
 
   if (-not $main) {
     Set-ProfileZoom $prof $zoom          # grava o zoom do painel no perfil antes de abrir
+    Set-CleanExit $prof                  # sem restaurar a sessao anterior (evita 2 janelas)
     try { [IO.File]::WriteAllText($zoomFile, $zoom.ToString('R', $inv)) } catch {}
     Start-Process $chrome -ArgumentList @(
       "--user-data-dir=`"$prof`"", "--app=$($p.Url)",
@@ -442,14 +481,47 @@ foreach ($p in $paineis) {
     if ($pids.Count) { $hwnd = [W3]::FindChromeWindow($pids) }
     if ($hwnd -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 500 }
   }
+  # janela duplicada no mesmo perfil: fecha a(s) extra(s) e procura de novo a que ficou
+  if ($hwnd -ne [IntPtr]::Zero) {
+    $fechadas = Close-ExtraPages $port
+    if ($fechadas) {
+      Write-Host ("[{0}] {1} janela(s) duplicada(s) fechada(s)" -f $p.N, $fechadas)
+      $hwnd = [IntPtr]::Zero
+      for ($k = 0; $k -lt 10 -and $hwnd -eq [IntPtr]::Zero; $k++) {
+        $pids = [uint32[]]@(Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" |
+          Where-Object { $_.CommandLine -match $profRx } | ForEach-Object { $_.ProcessId })
+        if ($pids.Count) { $hwnd = [W3]::FindChromeWindow($pids) }
+        if ($hwnd -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 500 }
+      }
+    }
+  }
   if ($hwnd -ne [IntPtr]::Zero) {
     $cap = Get-CaptionHeight $hwnd $port
     Set-Panel $hwnd $t $cap $W $H
     Write-Host ("[{0}] {1} -> {2},{3} {4}x{5}  (barra compensada: {6}px)" -f $p.N, $p.Nome, $t.X, $t.Y, $W, $H, $cap)
+    # pagina ainda carregando (ex.: playlist logo apos abrir): refaz este painel no fim da rodada
+    if ($script:CapFalhou) { $Refazer += [pscustomobject]@{ N = $p.N; Nome = $p.Nome; T = $t; W = $W; H = $H; Port = $port; Rx = $profRx } }
     Invoke-AutoLogin $port $p.Url $p.Nome
     Show-Viewport $port
   } else {
     Write-Warning "Falhou painel $($p.N) - $($p.Nome)"
+  }
+}
+
+# Segunda tentativa para quem ficou sem medir (senao a barra de titulo fica a mostra ate a proxima rodada)
+if ($Refazer.Count) {
+  Start-Sleep -Seconds 8
+  foreach ($r in $Refazer) {
+    $pids = [uint32[]]@(Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" |
+      Where-Object { $_.CommandLine -match $r.Rx } | ForEach-Object { $_.ProcessId })
+    $hwnd = if ($pids.Count) { [W3]::FindChromeWindow($pids) } else { [IntPtr]::Zero }
+    if ($hwnd -eq [IntPtr]::Zero) { continue }
+    [void](Close-ExtraPages $r.Port)
+    $cap = Get-CaptionHeight $hwnd $r.Port
+    if (-not $script:CapFalhou) {
+      Set-Panel $hwnd $r.T $cap $r.W $r.H
+      Write-Host ("[{0}] {1} reposicionado na 2a tentativa (barra compensada: {2}px)" -f $r.N, $r.Nome, $cap)
+    }
   }
 }
 
@@ -460,5 +532,7 @@ if ((Get-Item $cfgFile).LastWriteTimeUtc -ne $cfgStamp -and $passo -lt 3) {
   Write-Host "paineis.json mudou durante a rodada - rodando de novo (rodada $($passo + 1))"
   try { Stop-Transcript | Out-Null } catch {}
   $env:NOC_WALL_PASSO = [string]($passo + 1)
+  if ($TemMutex) { $WallMutex.ReleaseMutex(); $TemMutex = $false }     # a proxima rodada pega a trava
   & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath
 }
+if ($TemMutex) { try { $WallMutex.ReleaseMutex() } catch {} }
